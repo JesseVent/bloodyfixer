@@ -1,0 +1,251 @@
+# The workflow customers call. See README.md for the few lines that go in their repository.
+#
+# Only `publish` can write to the repository, and it runs no agent and no repository code.
+name: mender
+on:
+  workflow_call:
+    inputs:
+      model:
+        description: Claude model for both agents
+        type: string
+        default: opus
+      max_budget_usd:
+        description: Most one agent call may spend. A run makes at most four.
+        type: string
+        default: "3"
+    secrets:
+      anthropic_api_key:
+        description: Set this or claude_code_oauth_token
+      claude_code_oauth_token:
+        description: From `claude setup-token`, to use a Claude subscription
+
+permissions: {}
+
+concurrency:
+  group: mender-issue-${{ github.event.issue.number }}
+
+env:
+  MENDER_REPO: JesseVent/mender
+  MENDER_VERSION: v0.1.4
+  MENDER_SHA256: d33006c0b717675f0a186572f69605e863f4d26ed9973b437b6a4a5979b5bee6
+  CLAUDE_VERSION: 2.1.358
+
+jobs:
+  fix1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.run.outputs.outcome }}
+      problem: ${{ steps.run.outputs.problem }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &install_mender
+        name: Install Mender
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/mender"
+          gh release download "$MENDER_VERSION" --repo "$MENDER_REPO" --pattern mender-linux-x86_64 --output "$RUNNER_TEMP/bin/mender"
+          echo "$MENDER_SHA256  $RUNNER_TEMP/bin/mender" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/bin/mender"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "MENDER_DIR=$RUNNER_TEMP/mender" >> "$GITHUB_ENV"
+      - &install_claude
+        name: Install Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+      # The agent and all repository code run as this user. It has no sudo, and owns only the
+      # working tree, so it can't write a verdict, a job output or the Mender binary.
+      - &create_agent_user
+        name: Create the agent's user
+        run: |
+          sudo useradd --create-home mender-agent
+          chmod o+x "$HOME"
+          echo "MENDER_AGENT_USER=mender-agent" >> "$GITHUB_ENV"
+      # Claude Code's sandbox needs both. It keeps commands away from its own process, its
+      # credentials and most of the internet. Ubuntu blocks bubblewrap without a profile. The last line fails here if it still doesn't work.
+      - &install_sandbox
+        name: Install the sandbox
+        run: |
+          sudo apt-get install -y -qq bubblewrap socat || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat; }
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser --replace /etc/apparmor.d/bwrap
+          sudo -u mender-agent bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true
+      - id: run
+        run: mender fix
+        env: &agent_env
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          MENDER_MODEL: ${{ inputs.model }}
+          MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fix-1
+          path: |
+            ${{ runner.temp }}/mender/result.json
+            ${{ runner.temp }}/mender/change.bundle
+
+  verify1:
+    needs: fix1
+    if: needs.fix1.outputs.outcome == 'fixed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.run.outputs.outcome }}
+      problem: ${{ steps.run.outputs.problem }}
+    steps:
+      - *checkout
+      - *install_mender
+      - *install_claude
+      - *create_agent_user
+      - *install_sandbox
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix-1
+          path: ${{ runner.temp }}/mender
+      - id: run
+        run: mender verify
+        env: *agent_env
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verdict-1
+          path: ${{ runner.temp }}/mender/verdict.json
+
+  fix2:
+    needs: verify1
+    if: needs.verify1.outputs.outcome == 'request_changes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.run.outputs.outcome }}
+      problem: ${{ steps.run.outputs.problem }}
+    steps:
+      - *checkout
+      - *install_mender
+      - *install_claude
+      - *create_agent_user
+      - *install_sandbox
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix-1
+          path: ${{ runner.temp }}/previous
+      - uses: actions/download-artifact@v8
+        with:
+          name: verdict-1
+          path: ${{ runner.temp }}/previous
+      - id: run
+        run: mender fix
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          MENDER_MODEL: ${{ inputs.model }}
+          MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+          MENDER_PREVIOUS: ${{ runner.temp }}/previous
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fix-2
+          path: |
+            ${{ runner.temp }}/mender/result.json
+            ${{ runner.temp }}/mender/change.bundle
+
+  verify2:
+    needs: fix2
+    if: needs.fix2.outputs.outcome == 'fixed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      outcome: ${{ steps.run.outputs.outcome }}
+      problem: ${{ steps.run.outputs.problem }}
+    steps:
+      - *checkout
+      - *install_mender
+      - *install_claude
+      - *create_agent_user
+      - *install_sandbox
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix-2
+          path: ${{ runner.temp }}/mender
+      - id: run
+        run: mender verify
+        env: *agent_env
+      - uses: actions/upload-artifact@v7
+        with:
+          name: verdict-2
+          path: ${{ runner.temp }}/mender/verdict.json
+
+  publish:
+    needs: [verify1, verify2]
+    if: ${{ !cancelled() && (needs.verify1.outputs.outcome == 'approve' || needs.verify2.outputs.outcome == 'approve') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      problem: ${{ steps.run.outputs.problem }}
+    env:
+      ROUND: ${{ needs.verify1.outputs.outcome == 'approve' && '1' || '2' }}
+    steps:
+      - *checkout
+      - *install_mender
+      - uses: actions/download-artifact@v8
+        with:
+          name: fix-${{ env.ROUND }}
+          path: ${{ runner.temp }}/mender
+      - uses: actions/download-artifact@v8
+        with:
+          name: verdict-${{ env.ROUND }}
+          path: ${{ runner.temp }}/mender
+      - id: run
+        run: mender publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  report:
+    needs: [fix1, verify1, fix2, verify2, publish]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - *install_mender
+      # One by one: downloading "all" skips the per-artifact folder when there is only one.
+      - uses: actions/download-artifact@v8
+        if: needs.fix1.outputs.outcome != ''
+        with:
+          name: fix-1
+          path: ${{ runner.temp }}/mender/fix-1
+      - uses: actions/download-artifact@v8
+        if: needs.verify1.outputs.outcome != ''
+        with:
+          name: verdict-1
+          path: ${{ runner.temp }}/mender/verdict-1
+      - uses: actions/download-artifact@v8
+        if: needs.fix2.outputs.outcome != ''
+        with:
+          name: fix-2
+          path: ${{ runner.temp }}/mender/fix-2
+      - uses: actions/download-artifact@v8
+        if: needs.verify2.outputs.outcome != ''
+        with:
+          name: verdict-2
+          path: ${{ runner.temp }}/mender/verdict-2
+      - run: mender report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MENDER_NEEDS: ${{ toJSON(needs) }}

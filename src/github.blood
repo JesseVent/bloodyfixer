@@ -1,0 +1,51 @@
+/// What Mender reads from GitHub Actions, and the `gh` calls it makes.
+namespace mender
+
+@derive(std.Json)
+pub struct Issue {
+    number: u64,
+    title: str,
+    body: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Repository {
+    default_branch: str,
+}
+
+@derive(std.Json)
+pub struct Event {
+    issue: Issue,
+    repository: Repository,
+}
+
+/// A variable the workflow always sets.
+pub struct MissingEnv {
+    name: str,
+}
+
+pub fn env(name: str) -> str needs { std.sys.Env } fails { MissingEnv } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail MissingEnv { name: name.clone() } }
+    value
+}
+
+/// The label event's own copy of the issue: later edits to the issue do not reach it.
+pub fn read_event() -> Event needs { std.sys.Fs, std.sys.Env } fails { MissingEnv, std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Event>(std.sys.Fs.read_text(env("GITHUB_EVENT_PATH")?)?)?
+}
+
+/// Sets one output of this job. `value` is always one of our own fixed words.
+pub fn set_output(name: str, value: str) needs { std.sys.Fs, std.sys.Env } fails { MissingEnv, std.sys.IoError } {
+    std.sys.write_text(env("GITHUB_OUTPUT")?, "$name=$value\n")?
+}
+
+pub fn run_url() -> str needs { std.sys.Env } fails { MissingEnv } {
+    "${env("GITHUB_SERVER_URL")?}/${env("GITHUB_REPOSITORY")?}/actions/runs/${env("GITHUB_RUN_ID")?}"
+}
+
+pub fn gh(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("gh")
+    cmd.args = args.clone()
+    std.sys.Process.run(cmd)?.stdout.clone()
+}

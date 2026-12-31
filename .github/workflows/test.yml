@@ -24,3 +24,17 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood check
       - run: blood test
+      - run: blood build --release -o "$RUNNER_TEMP/mender"
+      - run: tests/e2e.sh "$RUNNER_TEMP/mender"
+      - run: tests/agent_call.sh "$RUNNER_TEMP/mender"
+      - run: tests/leftovers.sh "$RUNNER_TEMP/mender"
+      - run: tests/isolation.sh "$RUNNER_TEMP/mender"
+      - run: tests/hostile.sh "$RUNNER_TEMP/mender"
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: shellcheck --severity=warning tests/*.sh

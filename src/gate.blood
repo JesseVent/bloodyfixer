@@ -1,0 +1,173 @@
+/// The safety gate: decides from a diff alone whether a change may go further. It looks for
+/// changes that could run code or steer an agent outside review, not for bugs.
+namespace mender
+
+/// The diff could not be read, so nothing is known about it. Never treat this as a pass.
+pub struct BadDiff {
+    detail: str,
+}
+
+pub struct Report {
+    blocked: Vec<str>,
+    warnings: Vec<str>,
+}
+
+/// Shown to both agents. Keep in step with the checks below.
+pub const GATE_RULES: str = r"- CI configuration (.github/, .gitlab-ci.yml, .circleci/, .buildkite/)
+- Git configuration and hooks (.gitattributes, .gitmodules, .githooks/, .husky/)
+- Instructions for coding agents (.claude/, .codex/, .agents/, .cursor/, AGENTS.md, CLAUDE.md, GEMINI.md, .mcp.json)
+- Build and toolchain configuration (Makefile, build.rs, .cargo/, rust-toolchain, .npmrc, .yarnrc, bunfig.toml, mise.toml, .tool-versions, .envrc, setup.py, Dockerfile, shell scripts under scripts/)
+- New or changed binary files, symlinks and submodules
+- New URLs to other hosts (localhost, example.com and this repository are fine)"
+
+priv const LARGE_DIFF_LINES: u64 = 1000
+
+/// Checks one change. `raw` and `numstat` are `git diff --raw` and `--numstat` with `-z
+/// --no-renames`, so paths arrive unquoted and a rename is a delete plus an add. `patch` is the
+/// `-U0` text diff, and `own_repo` is `owner/name`.
+pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fails { BadDiff } {
+    let blocked: Vec<str> = []
+    let warnings: Vec<str> = []
+
+    let fields = nul_fields(raw)
+    if fields.len() == 0 { fail BadDiff { detail: "the diff is empty" } }
+    if fields.len() % 2 != 0 { fail BadDiff { detail: "a file entry has no path" } }
+    let gone: Set<str> = Set.new<str>()
+    for i in 0..fields.len() / 2 {
+        let meta = fields[i * 2].split(" ")
+        let path = fields[i * 2 + 1].clone()
+        if meta.len() != 5 || !meta[0].starts_with(":") || path.is_empty() {
+            fail BadDiff { detail: "unexpected file entry" }
+        }
+        if path_reason(path) is Option.Some { value } { blocked.push("$path: $value") }
+        match meta[1] {
+            "120000" => blocked.push("$path: symlink"),
+            "160000" => blocked.push("$path: submodule"),
+            "000000" => { let _ = gone.insert(path.clone()) },
+            _ => {},
+        }
+    }
+
+    let lines: u64 = 0
+    for entry in nul_fields(numstat) {
+        let parts = std.text.splitn(entry, "\t", 3)
+        if parts.len() != 3 { fail BadDiff { detail: "unexpected line count entry" } }
+        if parts[0] == "-" && parts[1] == "-" {
+            if !gone.contains(parts[2]) { blocked.push("${parts[2]}: binary file") }
+        } else {
+            lines += count(parts[0])? + count(parts[1])?
+        }
+    }
+    if lines > LARGE_DIFF_LINES { warnings.push("Large change: $lines lines") }
+
+    for line in patch.split("\n") {
+        // Headers (`+++ b/path`) are scanned too: skipping them would let `++ https://..` through.
+        if line.starts_with("+") { scan_urls(line, own_repo, mut blocked) }
+    }
+    Report { blocked, warnings }
+}
+
+priv fn nul_fields(s: str) -> Vec<str> {
+    let fields = s.split("\0")
+    if fields.len() > 0 && fields[fields.len() - 1].is_empty() { let _ = fields.pop() ?? "" }
+    fields
+}
+
+priv fn count(s: str) -> u64 fails { BadDiff } {
+    try { std.text.parse_u64(s)? } catch {
+        std.Malformed { .. } => fail BadDiff { detail: "unexpected line count" },
+        std.Overflow { .. } => fail BadDiff { detail: "unexpected line count" },
+    }
+}
+
+/// Why changing `path` is not allowed. Case is ignored: macOS and Windows checkouts ignore it too.
+priv fn path_reason(path: str) -> Option<str> {
+    let p = std.text.ascii_lower_str(path)
+    let parts = p.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let dirs = parts.slice(0, parts.len() - 1)
+    let top = if dirs.len() > 0 { dirs[0].clone() } else { "" }
+
+    match top {
+        ".github" | ".circleci" | ".buildkite" => { return Option.Some("CI configuration") },
+        _ => {},
+    }
+    if p == ".gitlab-ci.yml" { return Option.Some("CI configuration") }
+    for dir in dirs {
+        match dir {
+            ".claude" | ".codex" | ".agents" | ".cursor" => { return Option.Some("instructions for coding agents") },
+            ".githooks" | ".husky" => { return Option.Some("git hooks") },
+            ".cargo" => { return Option.Some("build configuration") },
+            "scripts" => {
+                if name.ends_with(".sh") || name.ends_with(".bash") { return Option.Some("build script") }
+            },
+            _ => {},
+        }
+    }
+    match name {
+        ".gitattributes" | ".gitmodules" => Option.Some("git configuration"),
+        "agents.md" | "claude.md" | "claude.local.md" | "gemini.md" | ".mcp.json" | ".cursorrules" => Option.Some("instructions for coding agents"),
+        "makefile" | "gnumakefile" | "build.rs" | "rust-toolchain" | "rust-toolchain.toml" | ".npmrc" | ".yarnrc" | ".yarnrc.yml" | "bunfig.toml" | "mise.toml" | ".tool-versions" | ".envrc" | "setup.py" | "dockerfile" => Option.Some("build configuration"),
+        _ => Option.None,
+    }
+}
+
+priv fn scan_urls(line: str, own_repo: str, mut blocked: Vec<str>) {
+    let s = std.text.ascii_lower_str(line)
+    let from: u64 = 0
+    while true {
+        let at = s.find_from("://", from) ?? s.len()
+        if at == s.len() { return }
+        from = at + 3
+        let start = at
+        while start > 0 && std.text.is_ascii_lower(s.byte(start - 1)) { start -= 1 }
+        match s[start..at].clone() {
+            "http" | "https" | "ws" | "wss" | "ftp" | "git" | "ssh" => {
+                let end = from
+                while end < s.len() && !ends_authority(s.byte(end)) { end += 1 }
+                let host = host_of(s[from..end].clone())
+                if !allowed_host(host) && !is_own_repo(host, s[end..s.len()].clone(), own_repo) {
+                    blocked.push("new URL to $host")
+                }
+            },
+            _ => {},
+        }
+    }
+}
+
+/// A backslash does not end it: parsers disagree on `localhost\@other`, so the last `@` decides.
+priv fn ends_authority(b: u8) -> bool {
+    b <= ' ' || b == '/' || b == '?' || b == '#' || b == '"' || b == '\'' || b == '`' || b == '<' || b == '>' || b == ')' || b == ','
+}
+
+priv fn host_of(authority: str) -> str {
+    let pieces = authority.split("@")
+    let host = pieces[pieces.len() - 1].clone()
+    if host.starts_with("[") {
+        let close = host.find("]") ?? host.len() - 1
+        return host[0..close + 1].clone()
+    }
+    let colon = host.find(":") ?? host.len()
+    host[0..colon].clone()
+}
+
+priv fn allowed_host(host: str) -> bool {
+    match host {
+        "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]" | "example.com" | "example.org" | "example.net" => { return true },
+        _ => {},
+    }
+    // A host filled in at run time (a template placeholder) names nothing to check.
+    if !host.contains(".") && (host.starts_with("$$") || host.starts_with("{") || host.starts_with("%")) { return true }
+    for suffix in [".example.com", ".example.org", ".example.net", ".test", ".invalid", ".localhost", ".example"] {
+        if host.ends_with(suffix) { return true }
+    }
+    false
+}
+
+priv fn is_own_repo(host: str, rest: str, own_repo: str) -> bool {
+    let own = "/${std.text.ascii_lower_str(own_repo)}"
+    if host != "github.com" || !rest.starts_with(own) { return false }
+    if rest.len() == own.len() { return true }
+    let next = rest.byte(own.len())
+    next == '/' || next == '#' || next == '?' || ends_authority(next)
+}
