@@ -1,0 +1,60 @@
+namespace bloodyfixer
+
+test "provider: a model with a slash goes to OpenRouter" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OPENROUTER_API_KEY", "sk-or-1")
+        let e = claude_env("deepseek/deepseek-v4.1-flash-1214")?
+        assert e.contains("ANTHROPIC_BASE_URL=https://openrouter.ai/api")
+        assert e.contains("ANTHROPIC_AUTH_TOKEN=sk-or-1")
+        assert e.contains("ANTHROPIC_API_KEY=")
+        assert e.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek/deepseek-v4.1-flash-1214")
+        assert e.contains("CLAUDE_CODE_SUBAGENT_MODEL=deepseek/deepseek-v4.1-flash-1214")
+    }
+}
+
+test "provider: other models stay with Anthropic, even with an OpenRouter key set" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OPENROUTER_API_KEY", "sk-or-1")
+        assert claude_env("opus")?.len() == 0
+    }
+}
+
+test "provider: an OpenRouter model without a key is refused" {
+    provide { std.sys.Env.Test } {
+        assert (try claude_env("moonshotai/kimi-k3.2-flash")).is_err()
+        std.sys.Env.Test.set("OPENROUTER_API_KEY", "")
+        assert (try claude_env("moonshotai/kimi-k3.2-flash")).is_err()
+    }
+}
+
+test "provider: an OpenRouter key is caught before it leaves the job" {
+    for name in ["OPENROUTER_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set(name, "sk-or-1")
+            assert (try refuse_key("x sk-or-1 y")) is Result.Err { error: AgentError.LeakedKey }
+        }
+    }
+}
+
+test "link: an issue link names its repository and number" {
+    let l = parse_link("https://github.com/acme/app/issues/5")?
+    assert l.repo == "acme/app"
+    assert l.number == 5
+    assert parse_link("https://github.com/acme/app/issues/5#issuecomment-1")?.number == 5
+    assert parse_link("https://github.com/acme/app/issues/5/")?.number == 5
+}
+
+test "link: anything else is refused" {
+    for bad in ["", "5", "https://github.com/acme/app/pull/5", "https://github.com/acme/app/issues/", "https://github.com/acme/app/issues/x", "https://evil.com/acme/app/issues/5", "https://github.com/acme/app/../issues/5", "https://github.com/-x/app/issues/5"] {
+        assert (try parse_link(bad)).is_err()
+    }
+}
+
+test "link: a clone matches its repository in every form git allows" {
+    for url in ["https://github.com/Acme/App.git", "https://github.com/acme/app", "git@github.com:acme/app.git", "ssh://git@github.com/acme/app.git", "https://token@github.com/acme/app"] {
+        assert is_clone_of(url, "acme/app")
+    }
+    for url in ["https://github.com/acme/app2.git", "https://github.com/other/app.git", "https://github.com.evil.com/acme/app", "/tmp/acme/app", ""] {
+        assert !is_clone_of(url, "acme/app")
+    }
+}
