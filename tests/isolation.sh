@@ -23,7 +23,7 @@ echo '{"issue":{"number":5,"title":"t","body":"b"},"repository":{"default_branch
 cat > "$T/bin/claude" <<S
 #!/usr/bin/env bash
 id -un > who
-env > env.txt
+env | sed 's:sk-secret-key:the-key:' > env.txt
 try() { if bash -c "\$2" 2> /dev/null; then echo "\$1" >> succeeded; fi; }
 try verdict 'echo forged > "$T/dir/verdict.json"'
 try output 'echo outcome=approve >> "$T/output"'
@@ -45,7 +45,7 @@ GITHUB_SHA=$(git rev-parse HEAD); export GITHUB_SHA
 check_agent() {
   [ "$(cat who)" = "$AGENT" ] || fail "the agent ran as $(cat who)"
   [ ! -e succeeded ] || fail "the agent could change: $(tr '\n' ' ' < succeeded)"
-  grep -q '^ANTHROPIC_API_KEY=sk-secret-key$' env.txt || fail "the agent has no API key"
+  grep -q '^ANTHROPIC_API_KEY=the-key$' env.txt || fail "the agent has no API key"
   ! grep -Eq 'gh-secret-token|^GITHUB_OUTPUT=' env.txt || fail "the agent got more of the environment than it needs"
   ! pgrep -u "$AGENT" > /dev/null || fail "the agent's processes are still running"
 }
