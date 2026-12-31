@@ -263,8 +263,15 @@ priv fn prepare(repo: str, origin: str, base: str, setup: str, run: str, stops: 
 }
 
 priv fn passed_on() -> Vec<str> needs { std.sys.Env } {
-    // Off for everything here: git would leave a background process and a socket in each copy.
-    let env: Vec<str> = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false"]
+    // For the git that agents and setups run themselves.
+    let env: Vec<str> = ["GIT_CONFIG_COUNT=${QUIET_GIT.len()}"]
+    let i: u64 = 0
+    for setting in QUIET_GIT {
+        let parts = setting.split("=")
+        env.push("GIT_CONFIG_KEY_$i=${parts[0]}")
+        env.push("GIT_CONFIG_VALUE_$i=${parts[1]}")
+        i += 1
+    }
     for name in PASSED_ON {
         if std.sys.Env.var(name) is Option.Some { value } { env.push("$name=$value") }
     }
