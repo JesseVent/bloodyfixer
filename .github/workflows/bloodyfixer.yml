@@ -18,7 +18,7 @@ on:
         type: string
         default: ""
       check:
-        description: Commands that must pass on every fix, such as your lint and tests. They have no network access.
+        description: Commands that must pass on every fix, such as your lint and tests. They have no internet access.
         type: string
         default: ""
     secrets:

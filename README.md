@@ -96,8 +96,8 @@ A change is refused if it touches CI, git, agent or build configuration, adds a 
 With `check` set, Bloodyfixer runs those commands on each fix before the review. If they fail, the fixer gets the output and one more try, and no reviewer is paid for. A fix that still fails is never published.
 
 - They must already pass without the fix, or every fix is refused.
-- They have no network access, so install what they need in `setup`.
-- They can write only to a throwaway copy of the project and to package caches (`~/.npm`, `~/.cache`, `~/.cargo`, `~/go`).
+- They have no internet access, so install what they need in `setup`. On a Mac they can reach services on your own machine, as the agent can.
+- They can write only to a throwaway copy of the project and to package caches (`~/.npm`, `~/.cache`, `~/.cargo`, `~/go`). On Linux, `~/.cargo` and `~/go` are read-only unless everything in them that must be protected already exists.
 - They stop after 15 minutes, which counts as a failure.
 
 ## Read the issue before you label it

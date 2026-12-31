@@ -52,7 +52,7 @@ priv const AGENT_TIMEOUT_S: u64 = 2400
 /// and package caches, and reach only package registries. Denied inside those caches: what this
 /// program reads back, and programs and settings that you run later. The last key does the same
 /// for the Edit and Write tools, which the sandbox does not cover.
-priv const SANDBOX: str = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["~/.npm","~/.cache","~/.cargo","~/go"],"denyWrite":["~/.cache/bloodyfixer","~/.cargo/bin","~/.cargo/env","~/.cargo/config.toml","~/go/bin"]},"network":{"strictAllowlist":true,"allowLocalBinding":true,"allowedDomains":["registry.npmjs.org","registry.yarnpkg.com","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","proxy.golang.org","sum.golang.org","rubygems.org","index.rubygems.org","repo.maven.apache.org","repo1.maven.org"]}},"permissions":{"blockWritesOutsideWorkingDirectories":true}}"#
+priv const SANDBOX: str = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["~/.npm","~/.cache","~/.cargo","~/go"],"denyWrite":["~/.cache/bloodyfixer","~/.cargo/bin","~/.cargo/env","~/.cargo/config","~/.cargo/config.toml","~/go/bin"]},"network":{"strictAllowlist":true,"allowLocalBinding":true,"allowedDomains":["registry.npmjs.org","registry.yarnpkg.com","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","proxy.golang.org","sum.golang.org","rubygems.org","index.rubygems.org","repo.maven.apache.org","repo1.maven.org"]}},"permissions":{"blockWritesOutsideWorkingDirectories":true}}"#
 
 /// Reads the implementer's answer from `claude --output-format json`.
 pub fn read_fix(out: str) -> FixReply fails { AgentError } {
