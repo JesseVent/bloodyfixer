@@ -46,7 +46,7 @@ pub fn fix_prompt(issue: Issue, feedback: str) -> str {
 
     A change to any of these is refused automatically:
 
-    $GATE_RULES
+    ${gate_rules()}
 
     ## Your answer
 

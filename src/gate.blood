@@ -14,13 +14,35 @@ pub struct Report {
     paths: Vec<str>,
 }
 
-/// Shown to both agents. Keep in step with the checks below.
-pub const GATE_RULES: str = r"- CI configuration (.github/, .gitlab-ci.yml, .circleci/, .buildkite/)
-- Git configuration and hooks (.gitattributes, .gitmodules, .githooks/, .husky/)
-- Instructions for coding agents (.claude/, .codex/, .agents/, .cursor/, AGENTS.md, CLAUDE.md, GEMINI.md, .mcp.json)
-- Build and toolchain configuration (Makefile, build.rs, .cargo/, rust-toolchain, .npmrc, .yarnrc, bunfig.toml, mise.toml, .tool-versions, .envrc, setup.py, Dockerfile, shell scripts under scripts/)
-- New or changed binary files, symlinks and submodules
-- New URLs to other hosts (localhost, example.com and this repository are fine)"
+/// Files a change may not touch: anywhere below a folder in `dirs`, or with a name in `names`.
+priv struct RefusedFiles {
+    reason: str,
+    dirs: Vec<str>,
+    names: Vec<str>,
+}
+
+/// The one list of refused files: the check and what the agents are told both come from it.
+priv fn refused_files() -> Vec<RefusedFiles> {
+    [
+        RefusedFiles { reason: "CI configuration", dirs: [".github", ".circleci", ".buildkite"], names: [".gitlab-ci.yml"] },
+        RefusedFiles { reason: "Git configuration and hooks", dirs: [".githooks", ".husky"], names: [".gitattributes", ".gitmodules"] },
+        RefusedFiles { reason: "Instructions for coding agents", dirs: [".claude", ".codex", ".agents", ".cursor"], names: ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", "GEMINI.md", ".mcp.json", ".cursorrules"] },
+        RefusedFiles { reason: "Build and toolchain configuration", dirs: [".cargo"], names: ["Makefile", "GNUmakefile", "build.rs", "rust-toolchain", "rust-toolchain.toml", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "mise.toml", ".tool-versions", ".envrc", "setup.py", "Dockerfile"] },
+    ]
+}
+
+/// What the gate refuses, as shown to the agents.
+pub fn gate_rules() -> str {
+    let text = ""
+    for r in refused_files() {
+        let all: Vec<str> = []
+        for d in r.dirs { all.push("$d/") }
+        for n in r.names { all.push(n.clone()) }
+        text.push("- ${r.reason} (${std.text.join(all, ", ")})\n")
+    }
+    text.push("- Build scripts: shell scripts under scripts/\n- New or changed binary files, symlinks and submodules\n- New URLs to other hosts (localhost, example.com and this repository are fine)")
+    text
+}
 
 priv const LARGE_DIFF_LINES: u64 = 1000
 
@@ -87,34 +109,15 @@ priv fn count(s: str) -> u64 fails { BadDiff } {
 
 /// Why changing `path` is not allowed. Case is ignored: macOS and Windows checkouts ignore it too.
 priv fn path_reason(path: str) -> Option<str> {
-    let p = std.text.ascii_lower_str(path)
-    let parts = p.split("/")
+    let parts = std.text.ascii_lower_str(path).split("/")
     let name = parts[parts.len() - 1].clone()
     let dirs = parts.slice(0, parts.len() - 1)
-    let top = if dirs.len() > 0 { dirs[0].clone() } else { "" }
-
-    match top {
-        ".github" | ".circleci" | ".buildkite" => { return Option.Some("CI configuration") },
-        _ => {},
+    for r in refused_files() {
+        for d in r.dirs { if dirs.contains(d) { return Option.Some(r.reason.clone()) } }
+        for n in r.names { if std.text.ascii_lower_str(n) == name { return Option.Some(r.reason.clone()) } }
     }
-    if p == ".gitlab-ci.yml" { return Option.Some("CI configuration") }
-    for dir in dirs {
-        match dir {
-            ".claude" | ".codex" | ".agents" | ".cursor" => { return Option.Some("instructions for coding agents") },
-            ".githooks" | ".husky" => { return Option.Some("git hooks") },
-            ".cargo" => { return Option.Some("build configuration") },
-            "scripts" => {
-                if name.ends_with(".sh") || name.ends_with(".bash") { return Option.Some("build script") }
-            },
-            _ => {},
-        }
-    }
-    match name {
-        ".gitattributes" | ".gitmodules" => Option.Some("git configuration"),
-        "agents.md" | "claude.md" | "claude.local.md" | "gemini.md" | ".mcp.json" | ".cursorrules" => Option.Some("instructions for coding agents"),
-        "makefile" | "gnumakefile" | "build.rs" | "rust-toolchain" | "rust-toolchain.toml" | ".npmrc" | ".yarnrc" | ".yarnrc.yml" | "bunfig.toml" | "mise.toml" | ".tool-versions" | ".envrc" | "setup.py" | "dockerfile" => Option.Some("build configuration"),
-        _ => Option.None,
-    }
+    if dirs.contains("scripts") && (name.ends_with(".sh") || name.ends_with(".bash")) { return Option.Some("Build script") }
+    Option.None
 }
 
 priv fn scan_urls(line: str, own_repo: str, mut blocked: Vec<str>) {
@@ -130,8 +133,11 @@ priv fn scan_urls(line: str, own_repo: str, mut blocked: Vec<str>) {
             "http" | "https" | "ws" | "wss" | "ftp" | "git" | "ssh" => {
                 let end = from
                 while end < s.len() && !ends_authority(s.byte(end)) { end += 1 }
-                let host = host_of(s[from..end].clone())
-                if !allowed_host(host) && !is_own_repo(host, s[end..s.len()].clone(), own_repo) {
+                let authority = s[from..end].clone()
+                let host = host_of(authority)
+                if authority.contains("\\") && authority.contains("@") {
+                    blocked.push("new URL that can be read as two different hosts")
+                } else if !allowed_host(host) && !is_own_repo(host, s[end..s.len()].clone(), own_repo) {
                     blocked.push("new URL to $host")
                 }
             },
@@ -140,7 +146,7 @@ priv fn scan_urls(line: str, own_repo: str, mut blocked: Vec<str>) {
     }
 }
 
-/// A backslash does not end it: parsers disagree on `localhost\@other`, so the last `@` decides.
+/// A backslash does not end it: parsers disagree on `a\@b`, so the caller refuses such a URL.
 priv fn ends_authority(b: u8) -> bool {
     b <= ' ' || b == '/' || b == '?' || b == '#' || b == '"' || b == '\'' || b == '`' || b == '<' || b == '>' || b == ')' || b == ','
 }
