@@ -15,7 +15,9 @@ on:
         default: "3"
     secrets:
       anthropic_api_key:
-        required: true
+        description: Set this or claude_code_oauth_token
+      claude_code_oauth_token:
+        description: From `claude setup-token`, to use a Claude subscription
 
 permissions: {}
 
@@ -24,7 +26,7 @@ concurrency:
 
 env:
   MENDER_REPO: JesseVent/mender
-  MENDER_VERSION: v0.1.0
+  MENDER_VERSION: v0.1.1
   MENDER_SHA256: a8c94344276d7f4e82e5dfc399bc1f967d39e097f5d03b20cc2f9a098cceb282
   CLAUDE_VERSION: 2.1.358
 
@@ -58,10 +60,19 @@ jobs:
       - &install_claude
         name: Install Claude Code
         run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+      # The agent and all repository code run as this user. It has no sudo, and owns only the
+      # working tree, so it can't write a verdict, a job output or the Mender binary.
+      - &create_agent_user
+        name: Create the agent's user
+        run: |
+          sudo useradd --create-home mender-agent
+          chmod o+x "$HOME"
+          echo "MENDER_AGENT_USER=mender-agent" >> "$GITHUB_ENV"
       - id: run
         run: mender fix
         env: &agent_env
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
           MENDER_MODEL: ${{ inputs.model }}
           MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
       - uses: actions/upload-artifact@v7
@@ -85,6 +96,7 @@ jobs:
       - *checkout
       - *install_mender
       - *install_claude
+      - *create_agent_user
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -111,6 +123,7 @@ jobs:
       - *checkout
       - *install_mender
       - *install_claude
+      - *create_agent_user
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -123,6 +136,7 @@ jobs:
         run: mender fix
         env:
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
           MENDER_MODEL: ${{ inputs.model }}
           MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
           MENDER_PREVIOUS: ${{ runner.temp }}/previous
@@ -147,6 +161,7 @@ jobs:
       - *checkout
       - *install_mender
       - *install_claude
+      - *create_agent_user
       - uses: actions/download-artifact@v8
         with:
           name: fix-2

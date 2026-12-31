@@ -26,7 +26,7 @@ priv fn feedback_of(v: Verdict) -> str {
     text
 }
 
-priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentError, BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { AgentError, BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let issue = read_event()?.issue.clone()
     let dir = env("MENDER_DIR")?
     let base = env("GITHUB_SHA")?
@@ -49,7 +49,7 @@ priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentEr
     set_output("outcome", reply.outcome)?
 }
 
-priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentError, BadDiff, MissingEnv, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { AgentError, BadDiff, MissingEnv, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let issue = read_event()?.issue.clone()
     let dir = env("MENDER_DIR")?
     let base = env("GITHUB_SHA")?
@@ -150,8 +150,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
     } catch {
         AgentError.TimedOut => stop("the agent ran out of time", "The agent ran out of time."),
         AgentError.OverBudget => stop("the agent reached its budget", "The agent reached its spending limit."),
-        AgentError.LeakedKey => stop("the agent's output contained the API key", "The agent's output contained the API key, so it was thrown away. Read the issue for an attempt to steal it."),
-        AgentError.Failed { detail } => stop("the agent failed: $detail", "The agent could not run or gave no usable answer. Check the API key and the log."),
+        AgentError.LeakedKey => stop("the agent's output contained a Claude credential", "The agent's output contained the Claude key or token, so it was thrown away. Read the issue for an attempt to steal it."),
+        AgentError.Failed { detail } => stop("the agent failed: $detail", "The agent could not run or gave no usable answer. Check the Claude key or token and the log."),
         BadDiff { detail } => stop("unreadable change: $detail", "The change could not be read."),
         Stopped { problem } => stop(problem, problem),
         MissingEnv { name } => stop("$name is not set", ""),

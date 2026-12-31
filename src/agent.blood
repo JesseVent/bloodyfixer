@@ -19,7 +19,7 @@ pub struct VerifyReply {
 pub enum AgentError {
     TimedOut,
     OverBudget,
-    /// The answer or the change contains the API key.
+    /// The answer or the change contains a Claude credential.
     LeakedKey,
     Failed { detail: str },
 }
@@ -44,7 +44,7 @@ pub const FIX_SCHEMA: str = r#"{"type":"object","properties":{"outcome":{"type":
 
 pub const VERIFY_SCHEMA: str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","request_changes","reject"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"string"}}},"required":["verdict","summary","findings"]}"#
 
-priv const AGENT_TIMEOUT_NS: u64 = 2400000000000
+priv const AGENT_TIMEOUT_S: u64 = 2400
 
 /// Reads the implementer's answer from `claude --output-format json`.
 pub fn read_fix(out: str) -> FixReply fails { AgentError } {
@@ -90,32 +90,112 @@ priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { 
 
 /// Runs Claude Code in the current directory and returns its JSON output. The prompt goes
 /// through a file: an issue can be longer than one argument may be.
-pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError } {
+///
+/// With `MENDER_AGENT_USER` set, as the workflow does, the agent and everything it starts run as
+/// that user. It owns only the working tree, so repository code can't forge a verdict, a job
+/// output or this program.
+pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
     let file = std.path.join(dir, "prompt.md")
     std.sys.write_text(file, prompt)?
-    let cmd = std.sys.command("claude")
-    cmd.args = [
-        "-p", "Read $file and do what it says.",
+    let claude: Vec<str> = [
+        "claude", "-p", "Read $file and do what it says.",
         "--model", std.sys.Env.var("MENDER_MODEL") ?? "opus",
         "--max-budget-usd", std.sys.Env.var("MENDER_MAX_BUDGET_USD") ?? "3",
         "--permission-mode", "bypassPermissions",
         "--output-format", "json",
         "--json-schema", schema.clone(),
     ]
-    std.sys.timeout(mut cmd, AGENT_TIMEOUT_NS)
-    let out = try { std.sys.Process.run_status(cmd)? } catch {
-        std.sys.IoError { kind, path } => {
-            if kind == std.sys.IoKind.TimedOut { fail AgentError.TimedOut }
-            fail std.sys.IoError { kind, path }
-        },
+    let user = std.sys.Env.var("MENDER_AGENT_USER") ?? ""
+    let out = if user.is_empty() {
+        std.sys.Stdio.eprintln("mender: MENDER_AGENT_USER is not set, so the agent is not isolated")
+        run_direct(claude)?
+    } else {
+        run_as(user, claude)?
     }
     if out.stdout.trim().is_empty() { fail AgentError.Failed { detail: out.stderr.clone() } }
     refuse_key(out.stdout)?
     out.stdout.clone()
 }
 
-/// Fails if `text`, which is about to leave this job, contains the API key.
+priv fn run_direct(claude: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { AgentError, std.sys.IoError } {
+    let cmd = std.sys.command(claude[0])
+    cmd.args = claude.slice(1, claude.len())
+    std.sys.timeout(mut cmd, AGENT_TIMEOUT_S * 1000000000)
+    try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == std.sys.IoKind.TimedOut { fail AgentError.TimedOut }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+}
+
+/// System tools are named by full path: the agent can write to some folders on a runner's `PATH`.
+priv fn sudo(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/sudo")
+    cmd.args = ["-n"]
+    for a in args { cmd.args.push(a.clone()) }
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn run_as(user: str, claude: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
+    let me = std.sys.Process.run(id_command())?.stdout.trim()
+    give_tree(user)?
+    // `timeout` runs inside: this process may not signal another user's.
+    let args: Vec<str> = ["-H", "-u", user.clone()]
+    for name in CREDENTIALS {
+        // An empty one is left out: Claude Code could take it for the one to use.
+        if !(std.sys.Env.var(name) ?? "").is_empty() { args.push("--preserve-env=$name") }
+    }
+    for a in [
+        "--",
+        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CI=true",
+        "/usr/bin/timeout", "--kill-after=10", "$AGENT_TIMEOUT_S",
+    ] { args.push(a.clone()) }
+    for a in claude { args.push(a.clone()) }
+    let out = sudo(args)?
+    end_processes(user)?
+    give_tree(me)?
+    match out.status {
+        std.sys.Exit.Code { code } => { if code == 124 || code == 137 { fail AgentError.TimedOut } },
+        _ => fail AgentError.Failed { detail: "the agent was killed" },
+    }
+    out
+}
+
+priv fn id_command() -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/id")
+    cmd.args = ["-u"]
+    cmd
+}
+
+/// Makes `owner` the owner of the working tree. `-h` changes links themselves, not their targets.
+priv fn give_tree(owner: str) needs { std.sys.Process } fails { AgentError, std.sys.IoError } {
+    let out = sudo(["/usr/bin/chown", "-R", "-h", owner.clone(), "."])?
+    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail AgentError.Failed { detail: out.stderr.clone() } }
+}
+
+/// Kills everything `user` still runs, and fails if anything survives.
+priv fn end_processes(user: str) needs { std.sys.Process } fails { AgentError, std.sys.IoError } {
+    for _ in 0..20 {
+        let _ = sudo(["-u", user.clone(), "/usr/bin/kill", "-KILL", "--", "-1"])?
+        let find = std.sys.command("/usr/bin/pgrep")
+        find.args = ["-u", user.clone()]
+        // pgrep exits 1 when nothing matches; anything above that is an error.
+        if std.sys.Process.run_status(find)?.status is std.sys.Exit.Code { code: 1 } { return }
+        let pause = std.sys.command("/usr/bin/sleep")
+        pause.args = ["0.1"]
+        let _ = std.sys.Process.run_status(pause)?
+    }
+    fail AgentError.Failed { detail: "the agent's processes could not be stopped" }
+}
+
+/// What Claude Code can sign in with. The workflow sets one and leaves the other empty.
+priv const CREDENTIALS: [str; 2] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+
+/// Fails if `text`, which is about to leave this job, contains a Claude credential.
 pub fn refuse_key(text: str) needs { std.sys.Env } fails { AgentError } {
-    let key = std.sys.Env.var("ANTHROPIC_API_KEY") ?? ""
-    if !key.is_empty() && text.contains(key) { fail AgentError.LeakedKey }
+    for name in CREDENTIALS {
+        let key = std.sys.Env.var(name) ?? ""
+        if !key.is_empty() && text.contains(key) { fail AgentError.LeakedKey }
+    }
 }
