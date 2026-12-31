@@ -154,3 +154,7 @@ To release:
 1. Push a tag such as `v0.2.1`. The release job builds the binary and prints its SHA-256.
 2. Put the version and hash in `.github/workflows/bloodyfixer.yml`, and merge that to `main`.
 3. Move the `v0` tag to that commit. Users follow `v0`, because the workflow at `v0.2.1` itself was written before its binary existed and holds the previous hash.
+
+## License
+
+[MIT](LICENSE)
