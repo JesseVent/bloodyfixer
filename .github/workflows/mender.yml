@@ -88,9 +88,15 @@ jobs:
         env:
           SETUP: ${{ inputs.setup }}
         run: |
-          sudo chown -R mender-agent .
+          # Dependencies' build scripts run here. Git runs programs named in .git, so setup gets a
+          # copy that is thrown away, and nothing it started may outlive it.
+          cp -a .git "$RUNNER_TEMP/kept.git"
+          sudo chown -R -h mender-agent .
           sudo -H -u mender-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
-          sudo chown -R "$(id -u)" .
+          sudo pkill -KILL -u mender-agent || true
+          sudo rm -rf .git
+          mv "$RUNNER_TEMP/kept.git" .git
+          sudo chown -R -h "$(id -u)" .
       - id: run
         run: mender fix
         env: &agent_env
