@@ -26,6 +26,7 @@ It works in copies, never in your working tree. An approved fix ends up on a new
 | Option | What it does |
 |---|---|
 | `--setup "COMMANDS"` | Prepares the project once, such as `--setup "cargo build"`. The result is kept for the next run on the same commit. |
+| `--check "COMMANDS"` | Commands that every fix must pass, such as `--check "npm run lint && npm test"`. See [Your own checks](#your-own-checks). |
 | `--model MODEL` | Default: `deepseek/deepseek-v4.1-flash-1214`. A name with a slash runs through OpenRouter. Any other, such as `opus`, needs `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. |
 | `--publish` | Pushes the branch and opens a draft pull request as you. |
 | `--base COMMIT` | Starts from this commit instead of the latest default branch. |
@@ -61,16 +62,17 @@ jobs:
       openrouter_api_key: ${{ secrets.OPENROUTER_API_KEY }}
 ```
 
-Three settings can go under `with:`. `model` is the model for both agents (default `opus`); one with a slash in its name, such as `deepseek/deepseek-v4.1-flash-1214`, runs through OpenRouter. `max_budget_usd` is the most one agent call may spend (default `3`). Claude Code counts models that it has no price for at about Opus prices, so for a cheap OpenRouter model the cap stops far below that amount. Set a limit on the OpenRouter key as well. A run makes two to four calls. `setup` holds commands that prepare your project:
+Four settings can go under `with:`. `model` is the model for both agents (default `opus`); one with a slash in its name, such as `deepseek/deepseek-v4.1-flash-1214`, runs through OpenRouter. `max_budget_usd` is the most one agent call may spend (default `3`). Claude Code counts models that it has no price for at about Opus prices, so for a cheap OpenRouter model the cap stops far below that amount. Set a limit on the OpenRouter key as well. A run makes two to four calls. `check` holds commands that [every fix must pass](#your-own-checks). `setup` holds commands that prepare your project:
 
 ```yaml
     with:
       setup: |
         rustup toolchain install
         cargo build
+      check: cargo clippy -- -D warnings && cargo test
 ```
 
-They run before each agent starts, as the agent's user, with full internet access. Install toolchains here, because the agent itself can only reach package registries. Building here also saves the agent time. The machine has about 15 GB of free disk space.
+The setup commands run before each agent starts, as the agent's user, with full internet access. Install toolchains here, because the agent itself can only reach package registries. Building here also saves the agent time. The machine has about 15 GB of free disk space.
 
 ## What happens in a run
 
@@ -88,6 +90,15 @@ If the verifier asks for changes, there is one more round of `fix` and `verify`.
 Where the right answer depends on other software, both agents are told to run it rather than remember it. For PostgreSQL they can use [PGlite](https://pglite.dev), the real server as an npm package, so no database has to be set up.
 
 A change is refused if it touches CI, git, agent or build configuration, adds a binary, symlink or submodule, or adds a URL to another host. `publish` checks this again itself, and only publishes the exact commit the verifier approved.
+
+### Your own checks
+
+With `check` set, Bloodyfixer runs those commands on each fix before the review. If they fail, the fixer gets the output and one more try, and no reviewer is paid for. A fix that still fails is never published.
+
+- They must already pass without the fix, or every fix is refused.
+- They have no internet access, so install what they need in `setup`. On a Mac they can reach services on your own machine, as the agent can.
+- They can write only to a throwaway copy of the project and to package caches (`~/.npm`, `~/.cache`, `~/.cargo`, `~/go`). On Linux, `~/.cargo` and `~/go` are read-only unless everything in them that must be protected already exists.
+- They stop after 15 minutes, which counts as a failure.
 
 ## Read the issue before you label it
 
@@ -147,7 +158,7 @@ Both also need `git` and Claude Code. The comparison is not like for like: the T
 Install Blood 0.0.28, then:
 
 ```sh
-blood check && blood test && blood lint
+blood check && blood test && blood lint --dead
 blood build -o /tmp/bloodyfixer && tests/e2e.sh /tmp/bloodyfixer
 ```
 

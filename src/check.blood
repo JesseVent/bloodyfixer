@@ -1,0 +1,183 @@
+/// Running the project's own checks on a change. No model is involved, so Claude Code's sandbox
+/// isn't either: this uses the same system tools with a narrower one, which has no internet access.
+namespace bloodyfixer
+
+priv const CHECK_TIMEOUT_S: u64 = 900
+
+pub const CHECK_SUMMARY: str = "The project's own check failed, so nobody reviewed the change."
+
+@derive(std.Json)
+priv struct SandboxSettings { sandbox: SandboxPart }
+
+@derive(std.Json)
+priv struct SandboxPart { filesystem: SandboxPaths }
+
+@derive(std.Json)
+priv struct SandboxPaths { allowWrite: Vec<str>, denyWrite: Vec<str> }
+
+/// Everything not listed is denied, including asking other programs to act (Apple events, opening
+/// apps, the keychain) and typing into your terminal. Paths come in as parameters.
+priv const MAC_PROFILE: str = """
+    (version 1)
+    (deny default)
+    (allow process-exec* process-fork)
+    (allow process-info* signal (target same-sandbox))
+    (allow file-read* file-test-existence sysctl-read user-preference-read)
+    (allow mach-lookup
+      (global-name "com.apple.system.opendirectoryd.libinfo")
+      (global-name "com.apple.system.opendirectoryd.membership")
+      (global-name "com.apple.system.logger")
+      (global-name "com.apple.logd"))
+    (allow ipc-posix-shm ipc-posix-sem)
+    ; Tests start servers and connect to them. As for agents, that reaches your own local services too.
+    (allow network-bind network-inbound (local ip "localhost:*"))
+    (allow network-outbound (remote ip "localhost:*"))
+    (allow file-ioctl file-write-data
+      (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom") (literal "/dev/dtracehelper"))
+    """
+
+/// What the fixer is told before it starts, or nothing without a check.
+pub fn check_note(check: str) -> str {
+    if check.trim().is_empty() { return "" }
+    "The maintainer's own check runs on your fix afterwards, and a fix that fails it is refused. Run it yourself before you answer:\n\n```sh\n$check\n```\n\n"
+}
+
+/// Runs `check` on the current directory. Returns what to tell the fixer, or `.None` if it passed.
+///
+/// It runs in a copy that only it can write to. The reviewer works in the original afterwards, so
+/// nothing the change's code writes, even from a process it leaves behind, can instruct it.
+pub fn failed_check(check: str, dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentError, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let user = std.sys.Env.var("BLOODYFIXER_AGENT_USER") ?? ""
+    let place = "${tool("/bin/pwd", ["-P"])?.trim()}.check"
+    let copy = std.path.join(place, "tree")
+    let _ = tool("/bin/rm", ["-rf", place.clone()])?
+    let _ = tool("/bin/mkdir", ["-p", std.path.join(place, "tmp")])?
+    copy_tree(".", copy)?
+    let home = if user.is_empty() {
+        tool("/bin/bash", ["-c", "cd -P -- \"$0\" && pwd", std.sys.Env.var("HOME") ?? "/"])?.trim()
+    } else {
+        let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", user.clone(), place.clone()])?
+        tool("/usr/bin/getent", ["passwd", user.clone()])?.split(":")[5].clone()
+    }
+    let command = sandboxed(place, home, user)?
+
+    // Told apart here, or a machine without a working sandbox would look like a bad fix.
+    let log = std.path.join(dir, "check.log")
+    if run_logged(command, "true", copy, log)? != 0 {
+        fail AgentError.Failed { detail: "the sandbox for the check doesn't work here: ${end_of(log)?}" }
+    }
+    let code = run_logged(command, check, copy, log)?
+    if user.is_empty() {
+        let _ = tool("/bin/rm", ["-rf", place])?
+    } else {
+        end_processes(user)?
+        let _ = tool("/usr/bin/sudo", ["-n", "/bin/rm", "-rf", place])?
+    }
+    if code == 0 { return Option.None }
+
+    let said = end_of(log)?
+    refuse_key(said)?
+    // Both are also what `timeout` returns, so they don't prove that time ran out.
+    let ending = if code == 124 || code == 137 { "exit code $code, which can mean that it ran past the limit of ${CHECK_TIMEOUT_S / 60} minutes" } else { "exit code $code" }
+    Option.Some("The project's check failed.\nRan: $check\nSaw: $ending\n$said")
+}
+
+/// The last part of a log. Failures are usually there, and the fixer can run the check for the rest.
+priv fn end_of(log: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    tool("/usr/bin/tail", ["-c", "4000", log.clone()])?.trim()
+}
+
+/// Runs `script` and returns its exit code. The output goes to a file: a process it leaves behind
+/// would hold a pipe open.
+priv fn run_logged(command: Vec<str>, script: str, cwd: str, log: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/bin/bash")
+    cmd.args = ["-c", "exec \"$@\" > \"$0\" 2>&1 < /dev/null", log.clone()]
+    for a in command { cmd.args.push(a.clone()) }
+    for a in ["/bin/bash", "-eo", "pipefail", "-c"] { cmd.args.push(a.clone()) }
+    cmd.args.push(script.clone())
+    cmd.cwd = cwd.clone()
+    // On Linux `timeout` runs inside, because this process may not signal another user's.
+    std.sys.timeout(mut cmd, (CHECK_TIMEOUT_S + 30) * 1000000000)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == std.sys.IoKind.TimedOut { return 124 }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    if out.status is std.sys.Exit.Code { code } { code } else { 1 }
+}
+
+/// The command that everything after it runs under. It may write to `place` and the package caches
+/// that agents may write to, less what `SANDBOX` denies and every other working tree.
+priv fn sandboxed(place: str, home: str, user: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad } {
+    let paths = std.json.decode<SandboxSettings>(SANDBOX)?.sandbox.filesystem.clone()
+    let denied: Vec<str> = ["$home/.cache/bloodyfixer-work"]
+    for p in paths.denyWrite { denied.push(p.replace("~/", "$home/")) }
+    let allowed: Vec<str> = []
+    for p in paths.allowWrite { allowed.push(p.replace("~/", "$home/")) }
+
+    let command: Vec<str> = []
+    if !user.is_empty() { for a in ["/usr/bin/sudo", "-n", "-H", "-u", user.clone(), "--"] { command.push(a.clone()) } }
+    // Never this process's own environment: that has the key.
+    command.push("/usr/bin/env")
+    command.push("-i")
+    for entry in passed_on() {
+        if !entry.starts_with("TMPDIR=") && !entry.starts_with("HOME=") { command.push(entry.clone()) }
+    }
+    for entry in ["HOME=$home", "TMPDIR=$place/tmp", "GOCACHE=$home/.cache/go-build", "CI=true", "NO_COLOR=1"] { command.push(entry.clone()) }
+
+    if !std.os.linux() {
+        let profile = MAC_PROFILE.clone()
+        command.push("/usr/bin/sandbox-exec")
+        let i: u64 = 0
+        // The last rule that matches wins.
+        for (rule, list) in [("allow", allowed), ("deny", denied), ("allow", [place.clone()])] {
+            for path in list {
+                profile.push("\n($rule file-write* (subpath (param \"P$i\")))")
+                command.push("-D")
+                command.push("P$i=$path")
+                i += 1
+            }
+        }
+        command.push("-p")
+        command.push(profile)
+        return command
+    }
+
+    // /run and ~/.docker hold sockets of services, such as Docker, that would act for the check.
+    for a in [
+        "/usr/bin/timeout", "--kill-after=10", "$CHECK_TIMEOUT_S",
+        "/usr/bin/bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--new-session", "--die-with-parent",
+        "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
+    ] { command.push(a.clone()) }
+    let asked: Vec<str> = ["$home/.docker"]
+    for path in denied { asked.push(path.clone()) }
+    let found = existing(asked, home, user)?
+    if found.contains("$home/.docker") { for a in ["--tmpfs", "$home/.docker"] { command.push(a.clone()) } }
+    for path in allowed {
+        if !has_missing(denied, path, found) { for a in ["--bind-try", path.clone(), path.clone()] { command.push(a.clone()) } }
+    }
+    for path in denied { for a in ["--ro-bind-try", path.clone(), path.clone()] { command.push(a.clone()) } }
+    for a in ["--bind", place.clone(), place.clone(), "--chdir", "$place/tree"] { command.push(a.clone()) }
+    command
+}
+
+/// Which of `paths` exist, asked as `user`, whose home this process may not be able to read. Makes
+/// the cache folder first: Go and others need it, and a new user has none.
+priv fn existing(paths: Vec<str>, home: str, user: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args: Vec<str> = if user.is_empty() { [] } else { ["/usr/bin/sudo", "-n", "-u", user.clone(), "--"] }
+    for a in [
+        "/bin/bash", "-c", "mkdir -p \"$0/.cache/bloodyfixer\" \"$0/.cache/bloodyfixer-work\"; for p; do if [ -e \"$$p\" ]; then echo \"$$p\"; fi; done", home.clone(),
+    ] { args.push(a.clone()) }
+    for p in paths { args.push(p.clone()) }
+    tool(args[0], args.slice(1, args.len()))?.lines()
+}
+
+/// Whether a denied path in `folder` doesn't exist. bwrap can't protect one, so the check could
+/// create it: `folder` then stays read-only.
+priv fn has_missing(denied: Vec<str>, folder: str, found: Vec<str>) -> bool {
+    for path in denied {
+        if path.starts_with("$folder/") && !found.contains(path) { return true }
+    }
+    false
+}
