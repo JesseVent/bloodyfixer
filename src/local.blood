@@ -3,7 +3,7 @@ namespace bloodyfixer
 
 pub const DEFAULT_LOCAL_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
 
-priv const LOCAL_USAGE: str = "usage: bloodyfixer local ISSUE_LINK [--model MODEL] [--setup COMMANDS] [--base COMMIT] [--publish]"
+priv const LOCAL_USAGE: str = "usage: bloodyfixer local ISSUE_LINK [--model MODEL] [--setup COMMANDS] [--check COMMANDS] [--base COMMIT] [--publish]"
 
 /// The variables the agent may see besides its credentials: enough to find tools and toolchains.
 priv const PASSED_ON: [str; 14] = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "RUSTUP_HOME", "CARGO_HOME", "GOPATH", "JAVA_HOME", "SSL_CERT_FILE"]
@@ -27,6 +27,7 @@ priv struct LocalOptions {
     link: str,
     model: str,
     setup: str,
+    check: str,
     base: str,
     publish: bool,
 }
@@ -71,20 +72,21 @@ pub fn is_clone_of(url: str, repo: str) -> bool {
 }
 
 priv fn read_options(args: Vec<str>) -> LocalOptions fails { Refused } {
-    let o = LocalOptions { link: "", model: DEFAULT_LOCAL_MODEL.clone(), setup: "", base: "", publish: false }
+    let o = LocalOptions { link: "", model: DEFAULT_LOCAL_MODEL.clone(), setup: "", check: "", base: "", publish: false }
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
         i += 1
         match arg {
             "--publish" => { o.publish = true },
-            "--model" | "--setup" | "--base" => {
+            "--model" | "--setup" | "--check" | "--base" => {
                 if i == args.len() { fail Refused { why: "$arg needs a value\n$LOCAL_USAGE" } }
                 let value = args[i].clone()
                 i += 1
                 match arg {
                     "--model" => { o.model = value },
                     "--setup" => { o.setup = value },
+                    "--check" => { o.check = value },
                     _ => { o.base = value },
                 }
             },
@@ -122,7 +124,7 @@ pub fn local(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         std.Malformed { .. } => { say("bloodyfixer: a file is not UTF-8"); 1 },
         std.json.Bad { at, .. } => { say("bloodyfixer: bad JSON at byte $at"); 1 },
     }
-    for path in [run.clone(), work_dir()] {
+    for path in [run.clone(), work_dir(), "${work_dir()}.check"] {
         if (try remove(path)).is_err() { say("bloodyfixer: could not delete $path") }
     }
     if (try stops.close()).is_err() { say("bloodyfixer: could not restore Ctrl+C") }
@@ -193,6 +195,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         let settings = agent_settings(o.model, run)
         for s in shared { settings.push(s.clone()) }
         settings.push("BLOODYFIXER_DIR=$dir")
+        settings.push("BLOODYFIXER_CHECK=${o.check}")
         if !previous.is_empty() { settings.push("BLOODYFIXER_PREVIOUS=$previous") }
 
         say("Round $round: fixing...")
@@ -296,16 +299,20 @@ priv fn agent_settings(model: str, run: str) -> Vec<str> needs { std.sys.Env } {
 priv fn stage(name: str, prepared: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
     let work = work_dir()
     let _ = tool("/bin/rm", ["-rf", work.clone()])?
-    // Copy-on-write where the file system can: instant, and it takes no space.
-    let flags: Vec<str> = if std.os.linux() { ["-a", "--reflink=auto"] } else { ["-Rcp"] }
-    flags.push(prepared.clone())
-    flags.push(work.clone())
-    let _ = tool("/bin/cp", flags)?
+    copy_tree(prepared, work)?
     let cmd = std.sys.command(std.sys.Process.self_path()?)
     cmd.args = [name.clone()]
     cmd.cwd = work.clone()
     cmd.env = Option.Some(env.clone())
     if supervise(cmd, stops)? != 0 { fail Refused { why: "the $name step failed" } }
+}
+
+/// Copies a folder to a new path. Copy-on-write where the file system can: instant, and it takes no space.
+pub fn copy_tree(from: str, to: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let flags: Vec<str> = if std.os.linux() { ["-a", "--reflink=auto"] } else { ["-Rcp"] }
+    flags.push(from.clone())
+    flags.push(to.clone())
+    let _ = tool("/bin/cp", flags)?
 }
 
 /// Puts the approved change on a new branch of your repository and returns the branch's name.
