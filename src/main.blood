@@ -20,9 +20,16 @@ priv fn read_json_text(dir: str, name: str) -> str needs { std.sys.Fs } fails { 
     std.sys.Fs.read_text(std.path.join(dir, name))?
 }
 
+priv const GATE_SUMMARY: str = "The change touches things Bloodyfixer may not change."
+
 priv fn feedback_of(v: Verdict) -> str {
     let text = v.summary.clone()
-    for f in v.findings { text.push("\n- $f") }
+    // The gate's findings come from this program, not an agent, so they need no proof.
+    let from_gate = v.summary == GATE_SUMMARY
+    for f in v.findings {
+        let mark = if from_gate || is_proven(f) { "" } else { "(No proof given) " }
+        text.push("\n- $mark$f")
+    }
     text
 }
 
@@ -60,12 +67,12 @@ priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
     // hooks never reaches the verifier.
     let gated = gate(base, head, env("GITHUB_REPOSITORY")?)?
     let verdict = if gated.blocked.len() > 0 {
-        Verdict { verdict: "request_changes", summary: "The change touches things Bloodyfixer may not change.", findings: gated.blocked.clone(), head: head.clone() }
+        Verdict { verdict: "request_changes", summary: GATE_SUMMARY.clone(), findings: gated.blocked.clone(), head: head.clone() }
     } else {
         let _ = git(["checkout", "--quiet", "--detach", head.clone()])?
         let r = read_verdict(run_agent(verify_prompt(issue, reply, base, head), VERIFY_SCHEMA, dir)?)?
         let word = if r.verdict == "approve" && !approved(r) { "request_changes" } else { r.verdict.clone() }
-        Verdict { verdict: word, summary: r.summary.clone(), findings: r.findings.clone(), head: head.clone() }
+        Verdict { verdict: word, summary: summary_of(r), findings: r.findings.clone(), head: head.clone() }
     }
     std.sys.write_text(std.path.join(dir, "verdict.json"), std.json.encode(verdict))?
     set_output("outcome", verdict.verdict)?

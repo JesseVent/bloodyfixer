@@ -83,7 +83,9 @@ They run before each agent starts, as the agent's user, with full internet acces
 
 The agents, and any of your code they run, work as a separate user on the machine. That user has no `sudo` and can't change the verdict or anything else Bloodyfixer relies on. Commands also run in Claude Code's sandbox, which reaches package registries (npm, PyPI, crates.io, Go, RubyGems, Maven) and no other hosts.
 
-If the verifier asks for changes, there is one more round of `fix` and `verify`.
+If the verifier asks for changes, there is one more round of `fix` and `verify`. Each problem it reports must show the command it ran and what that printed. One without is marked as unproven, and the fixer checks every point before it acts. Suspicions the verifier could not check are listed separately and don't block the fix.
+
+Where the right answer depends on other software, both agents are told to run it rather than remember it. For PostgreSQL they can use [PGlite](https://pglite.dev), the real server as an npm package, so no database has to be set up.
 
 A change is refused if it touches CI, git, agent or build configuration, adds a binary, symlink or submodule, or adds a URL to another host. `publish` checks this again itself, and only publishes the exact commit the verifier approved.
 
