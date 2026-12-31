@@ -1,0 +1,92 @@
+/// How a run ended, and what the issue is told about it.
+namespace mender
+
+@derive(std.Json)
+pub struct Outputs {
+    outcome: Option<str>,
+    problem: Option<str>,
+}
+
+@derive(std.Json)
+pub struct Job {
+    result: str,
+    outputs: Outputs,
+}
+
+/// GitHub's `needs` context for the report job.
+@derive(std.Json)
+pub struct Needs {
+    fix1: Job,
+    verify1: Job,
+    fix2: Job,
+    verify2: Job,
+    publish: Job,
+}
+
+pub enum Ending {
+    Published,
+    Declined { round: u64 },
+    NotApproved { round: u64 },
+    Failed { job: str },
+}
+
+pub fn read_needs(json: str) -> Needs fails { std.json.Bad } {
+    std.json.decode<Needs>(json)?
+}
+
+/// Anything that is not clearly a publication, a decline or a refusal is a failure.
+pub fn conclude(n: Needs) -> Ending {
+    if broke(n.fix1) { return Ending.Failed { job: "fix1" } }
+    if broke(n.verify1) { return Ending.Failed { job: "verify1" } }
+    if broke(n.fix2) { return Ending.Failed { job: "fix2" } }
+    if broke(n.verify2) { return Ending.Failed { job: "verify2" } }
+    if broke(n.publish) { return Ending.Failed { job: "publish" } }
+    if n.publish.result == "success" { return Ending.Published }
+    if said(n.fix2, "declined") { return Ending.Declined { round: 2 } }
+    if said(n.fix1, "declined") { return Ending.Declined { round: 1 } }
+    if said(n.verify2, "request_changes") || said(n.verify2, "reject") { return Ending.NotApproved { round: 2 } }
+    if said(n.verify1, "reject") { return Ending.NotApproved { round: 1 } }
+    Ending.Failed { job: "publish" }
+}
+
+/// Why the failed job says it stopped, if it got as far as saying so.
+pub fn problem_of(n: Needs) -> str {
+    for job in [n.fix1.clone(), n.verify1.clone(), n.fix2.clone(), n.verify2.clone(), n.publish.clone()] {
+        if broke(job) { return job.outputs.problem.clone() ?? "" }
+    }
+    ""
+}
+
+priv fn broke(j: Job) -> bool {
+    j.result != "success" && j.result != "skipped"
+}
+
+priv fn said(j: Job, outcome: str) -> bool {
+    j.result == "success" && (j.outputs.outcome.clone() ?? "") == outcome
+}
+
+/// The issue comment for an ending. `text` is the agent's reason, or the problem for a failure.
+pub fn comment(e: Ending, text: str, run_url: str) -> str {
+    let said = quiet(clip(text.trim(), 6000))
+    match e {
+        Ending.Published => "Mender opened a draft pull request. [Run]($run_url)",
+        Ending.Declined { .. } => "**Mender did not attempt a fix.**\n\n$said\n\n[Run]($run_url)",
+        Ending.NotApproved { .. } => "**Mender wrote a fix, but its own review did not approve it,** so nothing was pushed.\n\n$said\n\n[Run]($run_url)",
+        Ending.Failed { job } => "**Mender failed** in the `$job` job. This says nothing about the issue itself.\n\n$said\n\n[See the run]($run_url), then remove and add the label to try again.",
+    }
+}
+
+/// Keeps text written by an agent from notifying people.
+pub fn quiet(s: str) -> str {
+    s.replace("@", "@\u{200b}")
+}
+
+priv fn clip(s: str, max: u64) -> str {
+    if s.len() <= max { return s.clone() }
+    "${s[0..s.floor_char_boundary(max)]}..."
+}
+
+/// Only the exact commit the verifier approved may be published.
+pub fn may_publish(verdict: str, approved: str, head: str) -> bool {
+    verdict == "approve" && head.len() == 40 && approved == head
+}

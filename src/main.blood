@@ -1,13 +1,163 @@
+/// The commands, one per workflow job. Each works in the checked-out repository and passes files
+/// to the next job through `MENDER_DIR`.
 namespace mender
 
-pub fn greet() -> str {
-    "hello from mender\n"
+/// What the verifier leaves for the publish job: its answer and the commit it looked at.
+@derive(std.Json)
+priv struct Verdict {
+    verdict: str,
+    summary: str,
+    findings: Vec<str>,
+    head: str,
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+/// A step stopped for a reason the issue can be told. `code` is one of our own fixed texts.
+priv struct Stopped {
+    problem: str,
 }
 
-test "greets" {
-    assert greet() == "hello from mender\n"
+priv fn read_json_text(dir: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(std.path.join(dir, name))?
+}
+
+priv fn feedback_of(v: Verdict) -> str {
+    let text = v.summary.clone()
+    for f in v.findings { text.push("\n- $f") }
+    text
+}
+
+priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentError, BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let issue = read_event()?.issue.clone()
+    let dir = env("MENDER_DIR")?
+    let base = env("GITHUB_SHA")?
+    let feedback = ""
+    if std.sys.Env.var("MENDER_PREVIOUS") is Option.Some { value } {
+        let head = import_change(base, std.path.join(value, "change.bundle"))?
+        let _ = git(["checkout", "--quiet", "--detach", head])?
+        feedback = feedback_of(std.json.decode<Verdict>(read_json_text(value, "verdict.json")?)?)
+    }
+
+    let reply = read_fix(run_agent(fix_prompt(issue, feedback), FIX_SCHEMA, dir)?)?
+    if reply.outcome == "fixed" {
+        let Option.Some(head) = commit_change(base, "${reply.title}\n\nFixes #${issue.number}")? else {
+            fail Stopped { problem: "The agent reported a fix but changed no files." }
+        }
+        refuse_key(patch_of(base, head)?)?
+        export_change(base, std.path.join(dir, "change.bundle"))?
+    }
+    std.sys.write_text(std.path.join(dir, "result.json"), std.json.encode(reply))?
+    set_output("outcome", reply.outcome)?
+}
+
+priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { AgentError, BadDiff, MissingEnv, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let issue = read_event()?.issue.clone()
+    let dir = env("MENDER_DIR")?
+    let base = env("GITHUB_SHA")?
+    let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
+    let head = import_change(base, std.path.join(dir, "change.bundle"))?
+
+    // The gate runs before the change is checked out, so a change to agent instructions or
+    // hooks never reaches the verifier.
+    let gated = gate(base, head, env("GITHUB_REPOSITORY")?)?
+    let verdict = if gated.blocked.len() > 0 {
+        Verdict { verdict: "request_changes", summary: "The change touches things Mender may not change.", findings: gated.blocked.clone(), head: head.clone() }
+    } else {
+        let _ = git(["checkout", "--quiet", "--detach", head.clone()])?
+        let r = read_verdict(run_agent(verify_prompt(issue, reply, base, head), VERIFY_SCHEMA, dir)?)?
+        let word = if r.verdict == "approve" && !approved(r) { "request_changes" } else { r.verdict.clone() }
+        Verdict { verdict: word, summary: r.summary.clone(), findings: r.findings.clone(), head: head.clone() }
+    }
+    std.sys.write_text(std.path.join(dir, "verdict.json"), std.json.encode(verdict))?
+    set_output("outcome", verdict.verdict)?
+}
+
+priv fn publish() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let event = read_event()?
+    let dir = env("MENDER_DIR")?
+    let base = env("GITHUB_SHA")?
+    let repo = env("GITHUB_REPOSITORY")?
+    let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
+    let verdict = std.json.decode<Verdict>(read_json_text(dir, "verdict.json")?)?
+    let head = import_change(base, std.path.join(dir, "change.bundle"))?
+    if !may_publish(verdict.verdict, verdict.head, head) {
+        fail Stopped { problem: "The change is not the one the review approved." }
+    }
+    let gated = gate(base, head, repo)?
+    if gated.blocked.len() > 0 { fail Stopped { problem: "The safety check refused the change." } }
+
+    let body = "${quiet(reply.body)}\n\nFixes #${event.issue.number}\n\n---\nWritten by Mender and checked by a second agent. [Run](${run_url()?})\n\n> ${quiet(verdict.summary).replace("\n", "\n> ")}\n"
+    for w in gated.warnings { body.push("\n**$w**\n") }
+    let file = std.path.join(dir, "body.md")
+    std.sys.write_text(file, body)?
+
+    let branch = "mender/issue-${event.issue.number}-${env("GITHUB_RUN_ID")?}-${env("GITHUB_RUN_ATTEMPT")?}"
+    let _ = gh(["auth", "setup-git"])?
+    let _ = git(["push", "origin", "$head:refs/heads/$branch"])?
+    try {
+        let _ = gh(["pr", "create", "--draft", "--repo", repo, "--base", event.repository.default_branch.clone(), "--head", branch, "--title", quiet(reply.title), "--body-file", file])?
+    } catch {
+        std.sys.Nonzero { output } => {
+            if output.stderr.contains("not permitted to create or approve pull requests") {
+                fail Stopped { problem: "This repository doesn't let Actions open pull requests. Turn on Settings > Actions > General > Allow GitHub Actions to create and approve pull requests. The fix is on a mender/ branch." }
+            }
+            fail std.sys.Nonzero { output }
+        },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+/// Tells the issue how the run ended. Returns 1 for a failure, so the run is red.
+priv fn report() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { MissingEnv, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let issue = read_event()?.issue.clone()
+    let dir = env("MENDER_DIR")?
+    let needs_ctx = read_needs(env("MENDER_NEEDS")?)?
+    let ending = conclude(needs_ctx)
+    let text = match ending {
+        Ending.Published => { return 0 },
+        Ending.Declined { round } => std.json.decode<FixReply>(read_json_text(dir, "fix-$round/result.json")?)?.reason.clone(),
+        Ending.NotApproved { round } => feedback_of(std.json.decode<Verdict>(read_json_text(dir, "verdict-$round/verdict.json")?)?),
+        Ending.Failed { .. } => problem_of(needs_ctx),
+    }
+    let file = std.path.join(dir, "comment.md")
+    std.sys.write_text(file, comment(ending, text, run_url()?))?
+    let _ = gh(["issue", "comment", "${issue.number}", "--repo", env("GITHUB_REPOSITORY")?, "--body-file", file])?
+    if ending is Ending.Failed { .. } { 1 } else { 0 }
+}
+
+/// Logs why a job stopped and, where there is something useful to say, tells the issue.
+priv fn stop(log: str, problem: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("mender: $log")
+    if !problem.is_empty() {
+        set_output("problem", problem) catch {
+            MissingEnv { .. } => std.sys.Stdio.eprintln("mender: GITHUB_OUTPUT is not set"),
+            std.sys.IoError { .. } => std.sys.Stdio.eprintln("mender: could not write GITHUB_OUTPUT"),
+        }
+    }
+    1
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    let command = if args.len() == 1 { args[0].clone() } else { "" }
+    try {
+        match command {
+            "fix" => { fix()?; 0 },
+            "verify" => { verify()?; 0 },
+            "publish" => { publish()?; 0 },
+            "report" => report()?,
+            _ => stop("usage: mender fix|verify|publish|report", ""),
+        }
+    } catch {
+        AgentError.TimedOut => stop("the agent ran out of time", "The agent ran out of time."),
+        AgentError.OverBudget => stop("the agent reached its budget", "The agent reached its spending limit."),
+        AgentError.LeakedKey => stop("the agent's output contained the API key", "The agent's output contained the API key, so it was thrown away. Read the issue for an attempt to steal it."),
+        AgentError.Failed { detail } => stop("the agent failed: $detail", "The agent could not run or gave no usable answer. Check the API key and the log."),
+        BadDiff { detail } => stop("unreadable change: $detail", "The change could not be read."),
+        Stopped { problem } => stop(problem, problem),
+        MissingEnv { name } => stop("$name is not set", ""),
+        std.sys.Nonzero { output } => stop("a command failed: ${output.stderr}", ""),
+        std.sys.IoError { path, .. } => stop("could not use $path", ""),
+        std.Malformed { .. } => stop("a file is not UTF-8", ""),
+        std.json.Bad { at, .. } => stop("bad JSON at byte $at", ""),
+    }
 }

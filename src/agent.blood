@@ -1,0 +1,121 @@
+/// Running Claude Code and reading what it answers.
+namespace mender
+
+@derive(std.Json)
+pub struct FixReply {
+    outcome: str,
+    title: str,
+    body: str,
+    reason: str,
+}
+
+@derive(std.Json)
+pub struct VerifyReply {
+    verdict: str,
+    summary: str,
+    findings: Vec<str>,
+}
+
+pub enum AgentError {
+    TimedOut,
+    OverBudget,
+    /// The answer or the change contains the API key.
+    LeakedKey,
+    Failed { detail: str },
+}
+
+@derive(std.Json)
+priv struct FixEnvelope {
+    subtype: str,
+    is_error: bool,
+    result: Option<str>,
+    structured_output: Option<FixReply>,
+}
+
+@derive(std.Json)
+priv struct VerifyEnvelope {
+    subtype: str,
+    is_error: bool,
+    result: Option<str>,
+    structured_output: Option<VerifyReply>,
+}
+
+pub const FIX_SCHEMA: str = r#"{"type":"object","properties":{"outcome":{"type":"string","enum":["fixed","declined"]},"title":{"type":"string"},"body":{"type":"string"},"reason":{"type":"string"}},"required":["outcome","title","body","reason"]}"#
+
+pub const VERIFY_SCHEMA: str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","request_changes","reject"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"string"}}},"required":["verdict","summary","findings"]}"#
+
+priv const AGENT_TIMEOUT_NS: u64 = 2400000000000
+
+/// Reads the implementer's answer from `claude --output-format json`.
+pub fn read_fix(out: str) -> FixReply fails { AgentError } {
+    let e = try { std.json.decode<FixEnvelope>(out)? } catch {
+        std.json.Bad { .. } => fail AgentError.Failed { detail: "unreadable output" },
+    }
+    refuse_error(e.subtype, e.is_error, e.result)?
+    let Option.Some(r) = e.structured_output.clone() else { fail AgentError.Failed { detail: "no structured answer" } }
+    match r.outcome {
+        "fixed" => { if r.title.trim().is_empty() { fail AgentError.Failed { detail: "a fix without a title" } } },
+        "declined" => { if r.reason.trim().is_empty() { fail AgentError.Failed { detail: "a decline without a reason" } } },
+        _ => fail AgentError.Failed { detail: "unknown outcome" },
+    }
+    r
+}
+
+/// Reads the verifier's answer from `claude --output-format json`.
+pub fn read_verdict(out: str) -> VerifyReply fails { AgentError } {
+    let e = try { std.json.decode<VerifyEnvelope>(out)? } catch {
+        std.json.Bad { .. } => fail AgentError.Failed { detail: "unreadable output" },
+    }
+    refuse_error(e.subtype, e.is_error, e.result)?
+    let Option.Some(r) = e.structured_output.clone() else { fail AgentError.Failed { detail: "no structured answer" } }
+    match r.verdict {
+        "approve" | "request_changes" | "reject" => {},
+        _ => fail AgentError.Failed { detail: "unknown verdict" },
+    }
+    r
+}
+
+/// An approval that still lists findings is a request for changes.
+pub fn approved(r: VerifyReply) -> bool {
+    r.verdict == "approve" && r.findings.len() == 0
+}
+
+priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { AgentError } {
+    if subtype == "error_max_budget_usd" { fail AgentError.OverBudget }
+    if is_error || subtype != "success" {
+        let detail = result.clone() ?? subtype.clone()
+        fail AgentError.Failed { detail }
+    }
+}
+
+/// Runs Claude Code in the current directory and returns its JSON output. The prompt goes
+/// through a file: an issue can be longer than one argument may be.
+pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError } {
+    let file = std.path.join(dir, "prompt.md")
+    std.sys.write_text(file, prompt)?
+    let cmd = std.sys.command("claude")
+    cmd.args = [
+        "-p", "Read $file and do what it says.",
+        "--model", std.sys.Env.var("MENDER_MODEL") ?? "opus",
+        "--max-budget-usd", std.sys.Env.var("MENDER_MAX_BUDGET_USD") ?? "3",
+        "--permission-mode", "bypassPermissions",
+        "--output-format", "json",
+        "--json-schema", schema.clone(),
+    ]
+    std.sys.timeout(mut cmd, AGENT_TIMEOUT_NS)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { kind, path } => {
+            if kind == std.sys.IoKind.TimedOut { fail AgentError.TimedOut }
+            fail std.sys.IoError { kind, path }
+        },
+    }
+    if out.stdout.trim().is_empty() { fail AgentError.Failed { detail: out.stderr.clone() } }
+    refuse_key(out.stdout)?
+    out.stdout.clone()
+}
+
+/// Fails if `text`, which is about to leave this job, contains the API key.
+pub fn refuse_key(text: str) needs { std.sys.Env } fails { AgentError } {
+    let key = std.sys.Env.var("ANTHROPIC_API_KEY") ?? ""
+    if !key.is_empty() && text.contains(key) { fail AgentError.LeakedKey }
+}

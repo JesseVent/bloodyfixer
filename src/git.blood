@@ -1,0 +1,56 @@
+/// Thin wrappers over `git`. Each takes an argument list; nothing goes through a shell.
+namespace mender
+
+pub const CHANGE_REF: str = "refs/mender/change"
+
+/// Runs `git` with the repository's hooks off and returns its output.
+pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    cmd.args = ["-c", "core.hooksPath=/dev/null"]
+    for a in args { cmd.args.push(a.clone()) }
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+/// Turns everything in the working tree into one commit on `base`, whatever the agent did with
+/// branches and commits. Returns `.None` when nothing changed.
+pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(["add", "-A"])?
+    let tree = git(["write-tree"])?.trim()
+    if tree == git(["rev-parse", "$base^{tree}"])?.trim() { return Option.None }
+    let sha = git([
+        "-c", "user.name=mender", "-c", "user.email=mender@users.noreply.github.com",
+        "commit-tree", tree, "-p", base.clone(), "-m", message.clone(),
+    ])?.trim()
+    let _ = git(["update-ref", CHANGE_REF, sha.clone()])?
+    Option.Some(sha)
+}
+
+pub fn export_change(base: str, bundle: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = git(["bundle", "create", bundle.clone(), "^$base", CHANGE_REF])?
+}
+
+/// Imports a bundle and returns its commit. Fails unless it is exactly one commit on `base`.
+pub fn import_change(base: str, bundle: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
+    let _ = git(["-c", "fetch.fsckObjects=true", "fetch", "--no-tags", bundle.clone(), "+$CHANGE_REF:$CHANGE_REF"])?
+    let line = git(["rev-list", "--parents", "-n", "1", CHANGE_REF])?.trim()
+    let shas = line.split(" ")
+    if shas.len() != 2 || shas[1] != base { fail BadDiff { detail: "the change is not one commit on the base" } }
+    shas[0].clone()
+}
+
+pub fn patch_of(base: str, head: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    diff(["-U0"], base, head)?
+}
+
+/// Runs the safety gate on the change from `base` to `head`.
+pub fn gate(base: str, head: str, own_repo: str) -> Report needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
+    inspect(diff(["--raw", "-z"], base, head)?, diff(["--numstat", "-z"], base, head)?, patch_of(base, head)?, own_repo)?
+}
+
+priv fn diff(flags: Vec<str>, base: str, head: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let args: Vec<str> = ["diff", "--no-renames", "--no-abbrev", "--no-color", "--no-ext-diff", "--no-textconv"]
+    for f in flags { args.push(f.clone()) }
+    args.push(base.clone())
+    args.push(head.clone())
+    git(args)?
+}
