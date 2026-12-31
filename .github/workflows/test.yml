@@ -38,6 +38,8 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
           sudo apparmor_parser --replace /etc/apparmor.d/bwrap
       - run: tests/check.sh "$RUNNER_TEMP/bloodyfixer"
+      # The workflow looks for this text to tell whether a version can run checks.
+      - run: grep -q -- '--check COMMANDS' "$RUNNER_TEMP/bloodyfixer"
       - run: tests/setup_step.sh
       - run: tests/after_setup.sh
       - run: tests/sudo_paths.sh

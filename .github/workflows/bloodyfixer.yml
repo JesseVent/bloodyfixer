@@ -60,11 +60,17 @@ jobs:
         name: Install Bloodyfixer
         env:
           GH_TOKEN: ${{ github.token }}
+          CHECK: ${{ inputs.check }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/bloodyfixer"
           gh release download "$BLOODYFIXER_VERSION" --repo "$BLOODYFIXER_REPO" --pattern bloodyfixer-linux-x86_64 --output "$RUNNER_TEMP/bin/bloodyfixer"
           echo "$BLOODYFIXER_SHA256  $RUNNER_TEMP/bin/bloodyfixer" | sha256sum -c
           chmod +x "$RUNNER_TEMP/bin/bloodyfixer"
+          # An older version would ignore the check, and publish fixes that fail it.
+          if [ -n "${CHECK:-}" ] && ! grep -q -- '--check COMMANDS' "$RUNNER_TEMP/bin/bloodyfixer"; then
+            echo "::error::Bloodyfixer $BLOODYFIXER_VERSION can't run 'check'"
+            exit 1
+          fi
           # The last one comes first. System folders go ahead of those the project's setup can write
           # to, or it could replace programs that Claude Code starts, such as bwrap, its sandbox.
           printf '%s\n' /bin /usr/bin "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
