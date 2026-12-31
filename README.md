@@ -100,12 +100,12 @@ The agent process holds your Claude key or token while it works. The sandbox kee
 
 ## Benchmarks
 
-Two bugs that [Turso](https://github.com/tursodatabase/turso) had already fixed. Each run started from the commit before the fix, so the answer was not in the repository. Afterwards, a separate step with no agent ran the maintainers' own tests on the result.
+Two bugs that [Turso](https://github.com/tursodatabase/turso) had already fixed. Each run started from the commit before the fix, so the answer was not in the repository. Afterwards, a separate step with no agent ran the tests that Turso merged with its own fix.
 
 - [#13242](https://github.com/tursodatabase/turso/issues/13242): `zeroblob()` gets the size wrong. The issue names the cause.
 - [#12553](https://github.com/tursodatabase/turso/issues/12553): `SELECT *` loses a column. The cause has to be found.
 
-| Bug | Model | Where | Fix | Review | Maintainers' tests |
+| Bug | Model | Where | Fix | Review | Turso's tests for the fix |
 |---|---|---|---|---|---|
 | #13242 | DeepSeek V4.1 Flash | Mac | 2 min 46 s | 4 min 0 s | 804 of 804 |
 | #13242 | Kimi K3.2 Flash | Mac | 3 min 8 s | 3 min 47 s | 804 of 804 |
@@ -125,7 +125,7 @@ The Mac runs without that second one cost 19 cents on OpenRouter in total, inclu
 - The Mac and GitHub times can't be compared directly. The Mac is an M4 with 10 cores and reuses one build, which took under 2 minutes and is not counted. GitHub's times are for its small standard machine and include about 4 minutes of building in each step.
 - Times vary a lot: the same model took almost four times as long to fix #12553 the second time.
 - Kimi's review found a wrong number in the pull request text, not a fault in the code.
-- The maintainers fixed #12553 in two places. DeepSeek changed both, in both runs. Kimi and Opus changed one. No test covers the second.
+- Turso's own fix for #12553 changed two places. DeepSeek changed both, in both runs. Kimi and Opus changed one. No test covers the second.
 
 ## Size
 
