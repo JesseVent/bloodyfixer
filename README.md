@@ -147,7 +147,7 @@ Both also need `git` and Claude Code. The comparison is not like for like: the T
 Install Blood 0.0.28, then:
 
 ```sh
-blood check && blood test && blood lint
+blood check && blood test && blood lint --dead
 blood build -o /tmp/bloodyfixer && tests/e2e.sh /tmp/bloodyfixer
 ```
 
