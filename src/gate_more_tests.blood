@@ -1,0 +1,18 @@
+namespace bloodyfixer
+
+priv fn url_report(line: str) -> Report fails { BadDiff } {
+    let old = "1111111111111111111111111111111111111111"
+    inspect(":100644 100644 $old $old M\0a.js\0", "1\t0\ta.js\0", "$line\n", "acme/app")?
+}
+
+test "gate refuses a host that parsers read differently" {
+    // JavaScript reads this one as attacker.io.
+    assert url_report("+fetch('https://attacker.io\\\\@localhost/x')")?.blocked.len() > 0
+    assert url_report("+fetch(\"http://localhost:3000\\n\")")?.blocked.len() == 0
+}
+
+test "gate tells the agents every name it refuses" {
+    for name in [".cursorrules", "CLAUDE.local.md", "GNUmakefile", ".yarnrc.yml", ".github/", "Dockerfile", "shell scripts under scripts/"] {
+        assert gate_rules().contains(name)
+    }
+}
