@@ -27,7 +27,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.2
+    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.3
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -44,7 +44,7 @@ Two settings can go under `with:`. `model` is the Claude model (default `opus`).
 | `publish` | no | yes |
 | `report` | no | issue comments only |
 
-The agents, and any of your code they run, work as a separate user on the machine. That user has no `sudo` and can't change the verdict or anything else Mender relies on.
+The agents, and any of your code they run, work as a separate user on the machine. That user has no `sudo` and can't change the verdict or anything else Mender relies on. Commands also run in Claude Code's sandbox, which reaches package registries (npm, PyPI, crates.io, Go, RubyGems, Maven) and no other hosts.
 
 If the verifier asks for changes, there is one more round of `fix` and `verify`.
 
@@ -52,13 +52,13 @@ A change is refused if it touches CI, git, agent or build configuration, adds a 
 
 ## Read the issue before you label it
 
-The agents have internet access and your Claude key or token while they work. An issue written to trick them could try to send it somewhere. Mender uses the issue text as it was when you added the label, so **what you read is what the agents get**. Hidden HTML comments count too: check the issue's source if you don't know its author.
+The agent process holds your Claude key or token while it works. The sandbox keeps commands away from it and from most of the internet, but that is a barrier, not a guarantee: package registries accept uploads too. An issue written to trick the agents could still try. Mender uses the issue text as it was when you added the label, so **what you read is what the agents get**. Hidden HTML comments count too: check the issue's source if you don't know its author.
 
 ## Limits
 
 - Pull requests opened by Actions don't start your other workflows. Close and reopen the pull request to run your CI.
 - Mender reads the issue's title and description, not its comments.
-- The machine is GitHub's `ubuntu-24.04` image. The agent can install what your project needs, but not with `sudo`: no `apt` packages, and no Docker.
+- The machine is GitHub's `ubuntu-24.04` image. The agent can install what your project needs, but not with `sudo`: no `apt` packages, no Docker, and nothing from hosts outside the list above.
 - An issue that only you can decide on, or that can't be reproduced, is declined.
 
 ## Develop
