@@ -1,0 +1,106 @@
+namespace mender
+
+priv fn job(name: str, result: str, outputs: str) -> str {
+    "\"$name\":{\"result\":\"$result\",\"outputs\":{$outputs}}"
+}
+
+priv fn needs_json(fix1: str, verify1: str, fix2: str, verify2: str, publish: str) -> str {
+    "{$fix1,$verify1,$fix2,$verify2,$publish}"
+}
+
+priv fn skipped(name: str) -> str {
+    job(name, "skipped", "")
+}
+
+priv fn ending(json: str) -> Ending fails { std.json.Bad } {
+    conclude(read_needs(json)?)
+}
+
+test "ending: published in round one" {
+    let e = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"approve\""),
+        skipped("fix2"), skipped("verify2"),
+        job("publish", "success", ""),
+    ))?
+    assert e is Ending.Published
+}
+
+test "ending: a decline names its round" {
+    let first = ending(needs_json(job("fix1", "success", "\"outcome\":\"declined\""), skipped("verify1"), skipped("fix2"), skipped("verify2"), skipped("publish")))?
+    assert first is Ending.Declined { round: 1 }
+    let second = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"request_changes\""),
+        job("fix2", "success", "\"outcome\":\"declined\""),
+        skipped("verify2"), skipped("publish"),
+    ))?
+    assert second is Ending.Declined { round: 2 }
+}
+
+test "ending: not approved after two rounds, or rejected in the first" {
+    let twice = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"request_changes\""),
+        job("fix2", "success", "\"outcome\":\"fixed\""),
+        job("verify2", "success", "\"outcome\":\"request_changes\""),
+        skipped("publish"),
+    ))?
+    assert twice is Ending.NotApproved { round: 2 }
+    let rejected = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"reject\""),
+        skipped("fix2"), skipped("verify2"), skipped("publish"),
+    ))?
+    assert rejected is Ending.NotApproved { round: 1 }
+}
+
+test "ending: a failed job is a failure whatever the other jobs said" {
+    let crashed = ending(needs_json(job("fix1", "failure", ""), skipped("verify1"), skipped("fix2"), skipped("verify2"), skipped("publish")))?
+    assert crashed is Ending.Failed { .. }
+    let after_decline = ending(needs_json(job("fix1", "failure", "\"outcome\":\"declined\""), skipped("verify1"), skipped("fix2"), skipped("verify2"), skipped("publish")))?
+    assert after_decline is Ending.Failed { .. }
+    let push_failed = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"approve\""),
+        skipped("fix2"), skipped("verify2"),
+        job("publish", "failure", ""),
+    ))?
+    assert push_failed is Ending.Failed { .. }
+}
+
+test "ending: cancelled, all skipped, or approved but never published is a failure" {
+    let cancelled = ending(needs_json(job("fix1", "cancelled", ""), skipped("verify1"), skipped("fix2"), skipped("verify2"), skipped("publish")))?
+    assert cancelled is Ending.Failed { .. }
+    let nothing = ending(needs_json(skipped("fix1"), skipped("verify1"), skipped("fix2"), skipped("verify2"), skipped("publish")))?
+    assert nothing is Ending.Failed { .. }
+    let unpublished = ending(needs_json(
+        job("fix1", "success", "\"outcome\":\"fixed\""),
+        job("verify1", "success", "\"outcome\":\"approve\""),
+        skipped("fix2"), skipped("verify2"), skipped("publish"),
+    ))?
+    assert unpublished is Ending.Failed { .. }
+}
+
+test "comment: a failure says so and links the run; a decline does not say it failed" {
+    let failed = comment(Ending.Failed { job: "fix1" }, "", "https://run")
+    assert failed.contains("failed")
+    assert failed.contains("https://run")
+    let declined = comment(Ending.Declined { round: 1 }, "Too vague", "https://run")
+    assert declined.contains("Too vague")
+    assert !declined.contains("failed")
+}
+
+test "comment: agent text can't ping people" {
+    assert !comment(Ending.Declined { round: 1 }, "ask @octocat", "https://run").contains("@octocat")
+}
+
+test "publish: only the exact approved commit passes" {
+    let a = "1111111111111111111111111111111111111111"
+    let b = "2222222222222222222222222222222222222222"
+    assert may_publish("approve", a, a)
+    assert !may_publish("approve", a, b)
+    assert !may_publish("request_changes", a, a)
+    assert !may_publish("approve", "", "")
+    assert !may_publish("approve", "1111", "1111")
+}

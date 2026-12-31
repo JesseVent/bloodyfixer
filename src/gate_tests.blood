@@ -1,0 +1,143 @@
+namespace mender
+
+priv const OLD: str = "1111111111111111111111111111111111111111"
+priv const NEW: str = "2222222222222222222222222222222222222222"
+priv const NONE: str = "0000000000000000000000000000000000000000"
+
+priv fn changed(path: str) -> str {
+    ":100644 100644 $OLD $NEW M\0$path\0"
+}
+
+priv fn added(mode: str, path: str) -> str {
+    ":000000 $mode $NONE $NEW A\0$path\0"
+}
+
+priv fn deleted(path: str) -> str {
+    ":100644 000000 $OLD $NONE D\0$path\0"
+}
+
+priv fn blocks(raw: str, numstat: str, patch: str) -> bool fails { BadDiff } {
+    inspect(raw, numstat, patch, "acme/app")?.blocked.len() > 0
+}
+
+priv fn blocks_path(path: str) -> bool fails { BadDiff } {
+    blocks(changed(path), "1\t1\t$path\0", "+x\n")?
+}
+
+priv fn blocks_line(line: str) -> bool fails { BadDiff } {
+    blocks(changed("src/a.ts"), "1\t0\tsrc/a.ts\0", "+++ b/src/a.ts\n@@ -0,0 +1 @@\n$line\n")?
+}
+
+test "gate passes an ordinary change" {
+    let r = inspect(changed("src/a.ts"), "3\t1\tsrc/a.ts\0", "+let x = 1\n", "acme/app")?
+    assert r.blocked.len() == 0
+    assert r.warnings.len() == 0
+}
+
+test "gate blocks CI, git, agent and build configuration" {
+    for path in [
+        ".github/workflows/ci.yml",
+        ".GitHub/workflows/ci.yml",
+        ".gitlab-ci.yml",
+        ".circleci/config.yml",
+        ".gitattributes",
+        "sub/.gitattributes",
+        ".gitmodules",
+        ".husky/pre-commit",
+        ".claude/settings.json",
+        "pkg/.cursor/rules",
+        "AGENTS.md",
+        "pkg/CLAUDE.md",
+        "claude.md",
+        ".mcp.json",
+        "Makefile",
+        "crates/x/build.rs",
+        ".cargo/config.toml",
+        "rust-toolchain.toml",
+        ".npmrc",
+        "Dockerfile",
+        "scripts/release.sh",
+    ] {
+        assert blocks_path(path)?
+    }
+}
+
+test "gate does not block names that only look similar" {
+    for path in ["docs/github/a.md", "src/makefile_parser.ts", "src/build.rs.txt", "docs/agents.txt", "src/scripts/index.ts"] {
+        assert !blocks_path(path)?
+    }
+}
+
+test "gate checks every file, not just the first" {
+    let raw = "${changed("src/a.ts")}${changed(".github/workflows/ci.yml")}"
+    assert blocks(raw, "1\t1\tsrc/a.ts\0" , "+x\n")?
+}
+
+test "gate sees both sides of a rename, which git lists as delete plus add" {
+    assert blocks("${deleted(".github/workflows/ci.yml")}${added("100644", "old.yml")}", "", "")?
+    assert blocks("${deleted("old.yml")}${added("100644", ".github/workflows/ci.yml")}", "", "")?
+}
+
+test "gate reads paths with quotes, spaces and newlines as they are" {
+    assert blocks_path(".github/workflows/a \"b\"\n.yml")?
+    assert !blocks_path("src/a \"b\" c.ts")?
+}
+
+test "gate blocks symlinks and submodules but not their removal" {
+    assert blocks(added("120000", "link"), "1\t0\tlink\0", "+target\n")?
+    assert blocks(added("160000", "vendor/lib"), "1\t0\tvendor/lib\0", "")?
+    assert blocks(":100644 120000 $OLD $NEW T\0src/a.ts\0", "1\t1\tsrc/a.ts\0", "")?
+    assert !blocks(":120000 000000 $OLD $NONE D\0link\0", "0\t1\tlink\0", "")?
+}
+
+test "gate blocks new or changed binaries but not deleted ones" {
+    assert blocks(added("100644", "logo.png"), "-\t-\tlogo.png\0", "")?
+    assert blocks(changed("logo.png"), "-\t-\tlogo.png\0", "")?
+    assert !blocks(deleted("logo.png"), "-\t-\tlogo.png\0", "")?
+}
+
+test "gate blocks new external URLs" {
+    for line in [
+        "+fetch('https://evil.example.net.attacker.io/x')",
+        "+HTTP://attacker.io",
+        "+a = 'https://localhost@attacker.io/'",
+        "+// ok https://example.com then http://attacker.io",
+        "+ws://attacker.io/s",
+        "+++ https://attacker.io",
+        "+https://github.com/acme/app-evil",
+    ] {
+        assert blocks_line(line)?
+    }
+}
+
+test "gate allows local, reserved and own-repository URLs, and removed ones" {
+    for line in [
+        "+http://localhost:3000/a",
+        "+http://127.0.0.1/a",
+        "+http://[::1]:80/",
+        "+https://example.com/a",
+        "+https://api.example.org",
+        "+http://db.test/x",
+        "+https://github.com/acme/app/issues/3",
+        "-https://attacker.io",
+    ] {
+        assert !blocks_line(line)?
+    }
+}
+
+test "gate lets a large diff through with a warning" {
+    let r = inspect(changed("src/a.ts"), "900\t200\tsrc/a.ts\0", "+x\n", "acme/app")?
+    assert r.blocked.len() == 0
+    assert r.warnings.len() == 1
+}
+
+test "gate fails on a diff it can't read" {
+    assert (try inspect("garbage", "", "", "acme/app")).is_err()
+    assert (try inspect(":100644 100644 $OLD\0a\0", "", "", "acme/app")).is_err()
+    assert (try inspect(changed("a"), "x\ty\ta\0", "", "acme/app")).is_err()
+    assert (try inspect(":100644 100644 $OLD $NEW M\0", "", "", "acme/app")).is_err()
+}
+
+test "gate fails on an empty diff" {
+    assert (try inspect("", "", "", "acme/app")).is_err()
+}

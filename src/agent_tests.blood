@@ -1,0 +1,54 @@
+namespace mender
+
+priv fn envelope(structured: str) -> str {
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"x\",\"total_cost_usd\":0.1,\"structured_output\":$structured}"
+}
+
+test "reply: a fix is read" {
+    let r = read_fix(envelope("{\"outcome\":\"fixed\",\"title\":\"Fix add\",\"body\":\"Why\",\"reason\":\"\"}"))?
+    assert r.outcome == "fixed"
+    assert r.title == "Fix add"
+}
+
+test "reply: a decline is read with its reason" {
+    let r = read_fix(envelope("{\"outcome\":\"declined\",\"title\":\"\",\"body\":\"\",\"reason\":\"Too vague\"}"))?
+    assert r.outcome == "declined"
+    assert r.reason == "Too vague"
+}
+
+test "reply: a fix without a title, or a decline without a reason, is a failure" {
+    assert (try read_fix(envelope("{\"outcome\":\"fixed\",\"title\":\" \",\"body\":\"b\",\"reason\":\"\"}"))).is_err()
+    assert (try read_fix(envelope("{\"outcome\":\"declined\",\"title\":\"\",\"body\":\"\",\"reason\":\"\"}"))).is_err()
+}
+
+test "reply: an unknown outcome or verdict is a failure" {
+    assert (try read_fix(envelope("{\"outcome\":\"maybe\",\"title\":\"t\",\"body\":\"b\",\"reason\":\"r\"}"))).is_err()
+    assert (try read_verdict(envelope("{\"verdict\":\"fine\",\"summary\":\"s\",\"findings\":[]}"))).is_err()
+}
+
+test "reply: verdicts are read" {
+    for v in ["approve", "request_changes", "reject"] {
+        assert read_verdict(envelope("{\"verdict\":\"$v\",\"summary\":\"s\",\"findings\":[\"f\"]}"))?.verdict == v
+    }
+}
+
+test "reply: an approval that still lists findings is not an approval" {
+    let r = read_verdict(envelope("{\"verdict\":\"approve\",\"summary\":\"s\",\"findings\":[\"tests fail\"]}"))?
+    assert r.verdict == "approve"
+    assert !approved(r)
+    let clean = read_verdict(envelope("{\"verdict\":\"approve\",\"summary\":\"s\",\"findings\":[]}"))?
+    assert approved(clean)
+}
+
+test "reply: an agent error is never read as a reply" {
+    let spent = "{\"type\":\"result\",\"subtype\":\"error_max_budget_usd\",\"is_error\":true}"
+    assert (try read_fix(spent)) is Result.Err { error: AgentError.OverBudget }
+    let failed = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Invalid API key\",\"structured_output\":{\"outcome\":\"declined\",\"title\":\"\",\"body\":\"\",\"reason\":\"no\"}}"
+    assert (try read_fix(failed)).is_err()
+}
+
+test "reply: missing structured output, empty output and non-JSON are failures" {
+    assert (try read_fix("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"hi\"}")).is_err()
+    assert (try read_fix("")).is_err()
+    assert (try read_fix("Segmentation fault")).is_err()
+}
