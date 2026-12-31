@@ -68,6 +68,15 @@ jobs:
           sudo useradd --create-home mender-agent
           chmod o+x "$HOME"
           echo "MENDER_AGENT_USER=mender-agent" >> "$GITHUB_ENV"
+      # Claude Code uses bubblewrap to keep commands away from its own process and credentials.
+      # Ubuntu blocks that without a profile. The last line fails here if it still doesn't work.
+      - &install_bubblewrap
+        name: Install bubblewrap
+        run: |
+          sudo apt-get install -y -qq bubblewrap || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser --replace /etc/apparmor.d/bwrap
+          sudo -u mender-agent bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true
       - id: run
         run: mender fix
         env: &agent_env
@@ -97,6 +106,7 @@ jobs:
       - *install_mender
       - *install_claude
       - *create_agent_user
+      - *install_bubblewrap
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -124,6 +134,7 @@ jobs:
       - *install_mender
       - *install_claude
       - *create_agent_user
+      - *install_bubblewrap
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -162,6 +173,7 @@ jobs:
       - *install_mender
       - *install_claude
       - *create_agent_user
+      - *install_bubblewrap
       - uses: actions/download-artifact@v8
         with:
           name: fix-2
