@@ -37,7 +37,7 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 ok() { echo "ok: $1"; }
 output_is() { grep -qx "$1" "$T/output" || fail "expected output $1, got: $(cat "$T/output")"; }
 # A clean checkout of the base commit, as each job gets.
-job() { rm -rf "$T/work"; git clone -q "$T/origin.git" "$T/work"; cd "$T/work"; : > "$T/output"; : > "$T/log"; : > "$T/log.claude"; }
+job() { cd "$T"; rm -rf "$T/work"; git clone -q "$T/origin.git" "$T/work"; cd "$T/work"; : > "$T/output"; : > "$T/log"; : > "$T/log.claude"; }
 fresh() { rm -rf "$T/dir"; mkdir "$T/dir"; job; }
 branches() { git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/mender/**'; }
 
