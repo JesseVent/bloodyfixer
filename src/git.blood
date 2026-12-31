@@ -3,10 +3,11 @@ namespace mender
 
 pub const CHANGE_REF: str = "refs/mender/change"
 
-/// Runs `git` with the repository's hooks off and returns its output.
+/// Runs `git` with the repository's hooks off and returns its output. Programs are found only in
+/// system folders: an agent can write to some of the others on a runner's `PATH`.
 pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command("git")
-    cmd.args = ["-c", "core.hooksPath=/dev/null"]
+    let cmd = std.sys.command("/usr/bin/env")
+    cmd.args = ["PATH=/usr/bin:/bin", "/usr/bin/git", "-c", "core.hooksPath=/dev/null"]
     for a in args { cmd.args.push(a.clone()) }
     std.sys.Process.run(cmd)?.stdout.clone()
 }

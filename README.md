@@ -27,7 +27,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.1
+    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.2
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

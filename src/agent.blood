@@ -97,6 +97,8 @@ priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { 
 pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
     let file = std.path.join(dir, "prompt.md")
     std.sys.write_text(file, prompt)?
+    // Files are written for their owner only, and the agent may be another user.
+    let _ = tool("/bin/chmod", ["644", file.clone()])?
     let claude: Vec<str> = [
         "claude", "-p", "Read $file and do what it says.",
         "--model", std.sys.Env.var("MENDER_MODEL") ?? "opus",
@@ -110,7 +112,12 @@ pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, 
         std.sys.Stdio.eprintln("mender: MENDER_AGENT_USER is not set, so the agent is not isolated")
         run_direct(claude)?
     } else {
-        run_as(user, claude)?
+        run_as(user, claude, dir)?
+    }
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        // Repository code can write to the agent's output and kill it, so this is no answer.
+        if out.stdout.contains("error_max_budget_usd") { fail AgentError.OverBudget }
+        fail AgentError.Failed { detail: "it did not exit normally. ${out.stdout} ${out.stderr}" }
     }
     if out.stdout.trim().is_empty() { fail AgentError.Failed { detail: out.stderr.clone() } }
     refuse_key(out.stdout)?
@@ -137,41 +144,44 @@ priv fn sudo(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails {
     std.sys.Process.run_status(cmd)?
 }
 
-priv fn run_as(user: str, claude: Vec<str>) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
-    let me = std.sys.Process.run(id_command())?.stdout.trim()
-    give_tree(user)?
-    // `timeout` runs inside: this process may not signal another user's.
+/// Runs a system tool that must succeed.
+priv fn tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+priv fn run_as(user: str, claude: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
+    let me = tool("/usr/bin/id", ["-u"])?.trim()
+    // The agent works on a copy of `.git`. Git runs programs named in its configuration, so the
+    // copy is thrown away and never used by this user.
+    let kept = std.path.join(dir, "kept.git")
+    let _ = tool("/usr/bin/mv", ["-T", ".git", kept.clone()])?
+    let _ = tool("/usr/bin/cp", ["-a", "-T", kept.clone(), ".git"])?
+    let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", user.clone(), "."])?
+
     let args: Vec<str> = ["-H", "-u", user.clone()]
     for name in CREDENTIALS {
         // An empty one is left out: Claude Code could take it for the one to use.
         if !(std.sys.Env.var(name) ?? "").is_empty() { args.push("--preserve-env=$name") }
     }
+    // `timeout` runs inside: this process may not signal another user's.
     for a in [
         "--",
-        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CI=true",
+        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CI=true", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
         "/usr/bin/timeout", "--kill-after=10", "$AGENT_TIMEOUT_S",
     ] { args.push(a.clone()) }
     for a in claude { args.push(a.clone()) }
     let out = sudo(args)?
+
     end_processes(user)?
-    give_tree(me)?
-    match out.status {
-        std.sys.Exit.Code { code } => { if code == 124 || code == 137 { fail AgentError.TimedOut } },
-        _ => fail AgentError.Failed { detail: "the agent was killed" },
+    let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", me, "."])?
+    let _ = tool("/usr/bin/find", [".", "-name", ".git", "-prune", "-exec", "/usr/bin/rm", "-rf", "{}", "+"])?
+    let _ = tool("/usr/bin/mv", ["-T", kept, ".git"])?
+    if out.status is std.sys.Exit.Code { code } {
+        if code == 124 || code == 137 { fail AgentError.TimedOut }
     }
     out
-}
-
-priv fn id_command() -> std.sys.Command {
-    let cmd = std.sys.command("/usr/bin/id")
-    cmd.args = ["-u"]
-    cmd
-}
-
-/// Makes `owner` the owner of the working tree. `-h` changes links themselves, not their targets.
-priv fn give_tree(owner: str) needs { std.sys.Process } fails { AgentError, std.sys.IoError } {
-    let out = sudo(["/usr/bin/chown", "-R", "-h", owner.clone(), "."])?
-    if !(out.status is std.sys.Exit.Code { code: 0 }) { fail AgentError.Failed { detail: out.stderr.clone() } }
 }
 
 /// Kills everything `user` still runs, and fails if anything survives.
