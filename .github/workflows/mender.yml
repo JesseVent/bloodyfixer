@@ -27,7 +27,7 @@ concurrency:
 env:
   MENDER_REPO: JesseVent/mender
   MENDER_VERSION: v0.1.3
-  MENDER_SHA256: e7da437dc4c6f80eb670bc76b1daebff4625d2a108f027a4b4487bfc976ad102
+  MENDER_SHA256: d750fcc5085495ccbbccc2ac6783dcb16081e26d53a5efd6775bc99f9ff9d648
   CLAUDE_VERSION: 2.1.358
 
 jobs:
