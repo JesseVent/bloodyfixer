@@ -1,0 +1,42 @@
+namespace bloodyfixer
+
+priv fn review(findings: str, more: str) -> str {
+    "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"structured_output\":{\"verdict\":\"request_changes\",\"summary\":\"s\",\"findings\":[$findings]$more}}"
+}
+
+test "evidence: a finding is proven only with a command and what it printed" {
+    assert is_proven("a.py: add(-1, 1) is wrong.\nRan: python3 -c 'print(add(-1, 1))'\nSaw: 2, expected 0")
+    assert !is_proven("PostgreSQL would return the first row")
+    assert !is_proven("a.py is wrong.\nRan: \nSaw: 2")
+    assert !is_proven("a.py is wrong.\nRan: python3 t.py\nSaw:  ")
+    assert !is_proven("a.py is wrong.\nSaw: 2\nRan: python3 t.py")
+}
+
+test "evidence: the fixer is told which findings have no proof" {
+    let text = feedback_of(Verdict { verdict: "request_changes", summary: "s", findings: ["bad sum\nRan: t\nSaw: 2", "a guess"], head: "h" })
+    assert text.contains("\n- bad sum")
+    assert text.contains("\n- (No proof given) a guess")
+}
+
+test "evidence: what the reviewer could not check is reported, and does not block" {
+    let r = read_verdict(review("", ",\"unverified\":[\"Oracle may differ\"]").replace("request_changes", "approve"))?
+    assert approved(r)
+    assert summary_of(r).contains("- Oracle may differ")
+}
+
+test "evidence: a review with nothing unverified keeps its summary" {
+    assert summary_of(read_verdict(review("\"f\"", ""))?) == "s"
+    assert summary_of(read_verdict(review("\"f\"", ",\"unverified\":[]"))?) == "s"
+}
+
+test "evidence: both agents are told to run the other program, not remember it" {
+    let issue = Issue { number: 1, title: "t", body: Option.None }
+    let reply = FixReply { outcome: "fixed", title: "t", body: "b", reason: "" }
+    assert fix_prompt(issue, "").contains("@electric-sql/pglite")
+    assert verify_prompt(issue, reply, "a", "b").contains("@electric-sql/pglite")
+}
+
+test "evidence: the fixer checks a finding before acting on it" {
+    let issue = Issue { number: 1, title: "t", body: Option.None }
+    assert fix_prompt(issue, "x").contains("Check each point before you act on it")
+}

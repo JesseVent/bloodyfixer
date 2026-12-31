@@ -61,11 +61,19 @@ jobs:
           gh release download "$BLOODYFIXER_VERSION" --repo "$BLOODYFIXER_REPO" --pattern bloodyfixer-linux-x86_64 --output "$RUNNER_TEMP/bin/bloodyfixer"
           echo "$BLOODYFIXER_SHA256  $RUNNER_TEMP/bin/bloodyfixer" | sha256sum -c
           chmod +x "$RUNNER_TEMP/bin/bloodyfixer"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          # The last one comes first. System folders go ahead of those the project's setup can write
+          # to, or it could replace programs that Claude Code starts, such as bwrap, its sandbox.
+          printf '%s\n' /bin /usr/bin "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "BLOODYFIXER_DIR=$RUNNER_TEMP/bloodyfixer" >> "$GITHUB_ENV"
       - &install_claude
         name: Install Claude Code
-        run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+          # The steps after the project's setup hold the key, and look here first. The setup can
+          # write to other folders on PATH, so every program they start by name must be here.
+          ln -s "$RUNNER_TEMP/claude/bin/claude" "$RUNNER_TEMP/bin/claude"
+          ln -s /bin/bash "$RUNNER_TEMP/bin/bash"
+          cp "$(command -v node)" "$RUNNER_TEMP/bin/node"
       # The agent and all repository code run as this user. It has no sudo, and owns only the
       # working tree, so it can't write a verdict, a job output or the Bloodyfixer binary.
       - &create_agent_user
@@ -95,8 +103,11 @@ jobs:
           cp -a .git "$RUNNER_TEMP/kept.git"
           sudo chown -R -h bloodyfixer-agent .
           sudo -H -u bloodyfixer-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
-          sudo pkill -KILL -u bloodyfixer-agent || true
-          sudo chown -R -h "$(id -u)" .
+          # The setup can write to some folders on PATH, so what follows comes from the system's.
+          # Full paths for root: its own search starts in /usr/local/bin, which the setup can write to.
+          export PATH=/usr/bin:/bin
+          sudo /usr/bin/pkill -KILL -u bloodyfixer-agent || true
+          sudo /usr/bin/chown -R -h "$(id -u)" .
           rm -rf .git
           mv "$RUNNER_TEMP/kept.git" .git
       - id: run

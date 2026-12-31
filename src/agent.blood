@@ -14,6 +14,8 @@ pub struct VerifyReply {
     verdict: str,
     summary: str,
     findings: Vec<str>,
+    /// Suspicions it could not check. They don't block a change.
+    unverified: Option<Vec<str>>,
 }
 
 pub enum AgentError {
@@ -42,13 +44,15 @@ priv struct VerifyEnvelope {
 
 pub const FIX_SCHEMA: str = r#"{"type":"object","properties":{"outcome":{"type":"string","enum":["fixed","declined"]},"title":{"type":"string"},"body":{"type":"string"},"reason":{"type":"string"}},"required":["outcome","title","body","reason"]}"#
 
-pub const VERIFY_SCHEMA: str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","request_changes","reject"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"string"}}},"required":["verdict","summary","findings"]}"#
+pub const VERIFY_SCHEMA: str = r#"{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","request_changes","reject"]},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"string","description":"The file and the problem, then a line 'Ran: <command>' and a line 'Saw: <what it printed, and what was expected>'"}},"unverified":{"type":"array","items":{"type":"string"}}},"required":["verdict","summary","findings","unverified"]}"#
 
 priv const AGENT_TIMEOUT_S: u64 = 2400
 
 /// Claude Code's sandbox for the commands the agent runs: they can write only to the working tree
-/// and package caches, and reach only package registries.
-priv const SANDBOX: str = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["~/.npm","~/.cache","~/.cargo","~/go"]},"network":{"strictAllowlist":true,"allowLocalBinding":true,"allowedDomains":["registry.npmjs.org","registry.yarnpkg.com","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","proxy.golang.org","sum.golang.org","rubygems.org","index.rubygems.org","repo.maven.apache.org","repo1.maven.org"]}}}"#
+/// and package caches, and reach only package registries. Denied inside those caches: what this
+/// program reads back, and programs and settings that you run later. The last key does the same
+/// for the Edit and Write tools, which the sandbox does not cover.
+priv const SANDBOX: str = r#"{"sandbox":{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"filesystem":{"allowWrite":["~/.npm","~/.cache","~/.cargo","~/go"],"denyWrite":["~/.cache/bloodyfixer","~/.cargo/bin","~/.cargo/env","~/.cargo/config.toml","~/go/bin"]},"network":{"strictAllowlist":true,"allowLocalBinding":true,"allowedDomains":["registry.npmjs.org","registry.yarnpkg.com","pypi.org","files.pythonhosted.org","index.crates.io","static.crates.io","proxy.golang.org","sum.golang.org","rubygems.org","index.rubygems.org","repo.maven.apache.org","repo1.maven.org"]}},"permissions":{"blockWritesOutsideWorkingDirectories":true}}"#
 
 /// Reads the implementer's answer from `claude --output-format json`.
 pub fn read_fix(out: str) -> FixReply fails { AgentError } {
@@ -82,6 +86,25 @@ pub fn read_verdict(out: str) -> VerifyReply fails { AgentError } {
 /// An approval that still lists findings is a request for changes.
 pub fn approved(r: VerifyReply) -> bool {
     r.verdict == "approve" && r.findings.len() == 0
+}
+
+/// Whether a finding shows the command that was run and what it printed. It can't show that the
+/// output is real, only that the reviewer didn't offer an opinion as a fact.
+pub fn is_proven(finding: str) -> bool {
+    let ran = finding.split("\nRan:")
+    if ran.len() < 2 { return false }
+    let saw = ran[1].split("\nSaw:")
+    saw.len() >= 2 && !saw[0].trim().is_empty() && !saw[1].trim().is_empty()
+}
+
+/// The review's summary, with what it could not check, for the fixer and the maintainer.
+pub fn summary_of(r: VerifyReply) -> str {
+    let text = r.summary.clone()
+    let open = r.unverified.clone() ?? []
+    if open.len() == 0 { return text }
+    text.push("\n\nNot checked, so not a reason to change anything:")
+    for u in open { text.push("\n- $u") }
+    text
 }
 
 priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { AgentError } {

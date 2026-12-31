@@ -122,13 +122,21 @@ pub fn local(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         std.Malformed { .. } => { say("bloodyfixer: a file is not UTF-8"); 1 },
         std.json.Bad { at, .. } => { say("bloodyfixer: bad JSON at byte $at"); 1 },
     }
-    if (try remove(run)).is_err() { say("bloodyfixer: could not delete $run") }
+    for path in [run.clone(), work_dir()] {
+        if (try remove(path)).is_err() { say("bloodyfixer: could not delete $path") }
+    }
     if (try stops.close()).is_err() { say("bloodyfixer: could not restore Ctrl+C") }
     code
 }
 
+/// Everything this program reads back. `SANDBOX` denies agents this folder.
 priv fn cache_dir() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".cache/bloodyfixer")
+}
+
+/// The agent's working tree, the only part of a run it may write to.
+priv fn work_dir() -> str needs { std.sys.Env, std.sys.Process } {
+    "${cache_dir()}-work/${std.sys.Process.pid()}"
 }
 
 priv struct RemoveFailed {}
@@ -168,6 +176,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         base = git(["rev-parse", "--verify", "--end-of-options", "$base^{commit}"])?.trim()
     }
     std.sys.Fs.make_dir_all(run)?
+    std.sys.Fs.make_dir_all("${cache_dir()}-work")?
     let prepared = prepare(link.repo, origin, base, o.setup, run, stops)?
 
     let event = std.path.join(run, "event.json")
@@ -187,7 +196,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         if !previous.is_empty() { settings.push("BLOODYFIXER_PREVIOUS=$previous") }
 
         say("Round $round: fixing...")
-        stage("fix", prepared, run, settings, stops)?
+        stage("fix", prepared, settings, stops)?
         let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
         if reply.outcome == "declined" {
             say("\nNo fix was attempted.\n\n${reply.reason}")
@@ -195,7 +204,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         }
 
         say("Round $round: reviewing \"${reply.title}\"...")
-        stage("verify", prepared, run, settings, stops)?
+        stage("verify", prepared, settings, stops)?
         let verdict = std.json.decode<Verdict>(read_json_text(dir, "verdict.json")?)?
         if verdict.verdict == "approve" {
             let branch = keep(prepared, base, dir, verdict, issue.number)?
@@ -205,7 +214,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
                 let env = env_with(shared)
                 env.push("BLOODYFIXER_DIR=$dir")
                 env.push("BLOODYFIXER_BRANCH=$branch")
-                stage("publish", prepared, run, env, stops)?
+                stage("publish", prepared, env, stops)?
             }
             say("The fix is on the branch $branch. See it with: git diff ${base[0..12]} $branch")
             return 0
@@ -230,7 +239,8 @@ priv fn prepare(repo: str, origin: str, base: str, setup: str, run: str, stops: 
     let _ = tool("/bin/rm", ["-rf", home.clone()])?
     std.sys.Fs.make_dir_all(home)?
     // Hard links would let the agent reach the objects of your own clone.
-    let _ = git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", ".", prepared.clone()])?
+    let top = git(["rev-parse", "--show-toplevel"])?.trim()
+    let _ = git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", top, prepared.clone()])?
     let _ = git(["-C", prepared.clone(), "config", "remote.origin.url", origin.clone()])?
     let has: Option<str> = try git(["-C", prepared.clone(), "cat-file", "-e", "$base^{commit}"])
     if has.is_none() { let _ = git(["-C", prepared.clone(), "fetch", "--quiet", "--no-tags", "origin", base.clone()])? }
@@ -254,8 +264,15 @@ priv fn prepare(repo: str, origin: str, base: str, setup: str, run: str, stops: 
 }
 
 priv fn passed_on() -> Vec<str> needs { std.sys.Env } {
-    // Off for everything here: git would leave a background process and a socket in each copy.
-    let env: Vec<str> = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false"]
+    // For the git that agents and setups run themselves.
+    let env: Vec<str> = ["GIT_CONFIG_COUNT=${QUIET_GIT.len()}"]
+    let i: u64 = 0
+    for setting in QUIET_GIT {
+        let parts = setting.split("=")
+        env.push("GIT_CONFIG_KEY_$i=${parts[0]}")
+        env.push("GIT_CONFIG_VALUE_$i=${parts[1]}")
+        i += 1
+    }
     for name in PASSED_ON {
         if std.sys.Env.var(name) is Option.Some { value } { env.push("$name=$value") }
     }
@@ -276,8 +293,8 @@ priv fn agent_settings(model: str, run: str) -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Runs one of this program's own commands in a fresh copy of the prepared checkout.
-priv fn stage(name: str, prepared: str, run: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
-    let work = std.path.join(run, "work")
+priv fn stage(name: str, prepared: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
+    let work = work_dir()
     let _ = tool("/bin/rm", ["-rf", work.clone()])?
     // Copy-on-write where the file system can: instant, and it takes no space.
     let flags: Vec<str> = if std.os.linux() { ["-a", "--reflink=auto"] } else { ["-Rcp"] }
@@ -303,20 +320,22 @@ priv fn keep(prepared: str, base: str, dir: str, verdict: Verdict, number: u64) 
         n += 1
         branch = "bloodyfixer/issue-$number-$n"
     }
-    let _ = git(["fetch", "--quiet", "--no-tags", prepared.clone(), "$CHANGE_REF:refs/heads/$branch"])?
+    // By commit: another run on this repository may have moved the shared ref since the check.
+    let _ = git(["fetch", "--quiet", "--no-tags", prepared.clone(), "$head:refs/heads/$branch"])?
     branch
 }
 
 priv struct Proc {
     pid: u64,
     parent: u64,
+    group: u64,
     start: str,
 }
 
 /// Runs `cmd` to its end and returns its exit code (1 for a signal). Then, or when someone stops
 /// the run, stops every process it started, even one that left its process group.
 priv fn supervise(cmd: std.sys.Command, stops: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { Interrupted, std.sys.IoError } {
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: false, reset_sigpipe: false, detached: false })?
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: true, reset_sigpipe: false, detached: false })?
     let root = child.pid().to_u64()
     let family: Map<u64, str> = Map.new<u64, str>()
     let code: Option<u8> = Option.None
@@ -344,7 +363,8 @@ priv fn supervise(cmd: std.sys.Command, stops: std.sys.SignalWatcher) -> u8 need
     code ?? 1
 }
 
-/// Adds to `family` every process now running that descends from `root` or a known member. Each is
+/// Adds to `family` every process now running that is in `root`'s group, whoever its parent is by
+/// now, or that descends from `root` or a known member. Each is
 /// kept with its start time, so a number the system has reused is not taken for it.
 priv fn follow(root: u64, mut family: Map<u64, str>) needs { std.sys.Process } {
     let all = processes()
@@ -352,7 +372,7 @@ priv fn follow(root: u64, mut family: Map<u64, str>) needs { std.sys.Process } {
     while grew {
         grew = false
         for p in all {
-            if !family.contains(p.pid) && (p.pid == root || family.contains(p.parent)) {
+            if !family.contains(p.pid) && (p.pid == root || p.group == root || family.contains(p.parent)) {
                 family.insert(p.pid, p.start.clone())
                 grew = true
             }
@@ -368,11 +388,11 @@ priv fn signal_all(family: Map<u64, str>, signal: i32) needs { std.sys.Process }
 
 priv fn processes() -> Vec<Proc> needs { std.sys.Process } {
     let all: Vec<Proc> = []
-    let text = tool("/bin/ps", ["-axo", "pid=,ppid=,lstart="]) ?? ""
+    let text = tool("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="]) ?? ""
     for line in text.lines() {
         let words = std.text.split_whitespace(line)
-        if words.len() > 2 {
-            all.push(Proc { pid: std.text.parse_u64(words[0]) ?? 0, parent: std.text.parse_u64(words[1]) ?? 0, start: std.text.join(words.slice(2, words.len()), " ") })
+        if words.len() > 3 {
+            all.push(Proc { pid: std.text.parse_u64(words[0]) ?? 0, parent: std.text.parse_u64(words[1]) ?? 0, group: std.text.parse_u64(words[2]) ?? 0, start: std.text.join(words.slice(3, words.len()), " ") })
         }
     }
     all

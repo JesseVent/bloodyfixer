@@ -1,9 +1,19 @@
 /// The two prompts. Issue text is data in them: each says so before quoting it.
 namespace bloodyfixer
 
+/// How either agent settles what other software does. PGlite is PostgreSQL itself, built for npm,
+/// which the sandbox can reach.
+priv const CHECK_BEHAVIOUR: str = """
+    When something depends on how other software behaves (a database, a language, a library), run that software and look. Your memory of it is not evidence, even when you are sure.
+
+    - Install it from a package registry, in a temporary folder outside the repository. No other hosts are reachable.
+    - For PostgreSQL, install the npm package `@electric-sql/pglite`. It is the real server in one package: `new PGlite()`, then `await db.exec(sql)`. An error has its SQLSTATE in `code`.
+    - If you can't run it, look for its behaviour in the repository's own tests and documentation. If that doesn't settle it either, say that you could not check it.
+    """
+
 pub fn fix_prompt(issue: Issue, feedback: str) -> str {
     let round = if feedback.is_empty() { "" } else {
-        "\n## Your last attempt was not accepted\n\nYour change is already in the working tree. Address every point, or decline if you can't:\n\n$feedback\n"
+        "\n## Your last attempt was not accepted\n\nYour change is already in the working tree. Check each point before you act on it: run the command it gives, or settle it yourself. The reviewer can be wrong, above all where it gives no proof.\n\n- If a point is right, fix it. A refused file or URL is always right.\n- If it is wrong, leave the code alone, and say in `body` what you ran and what you saw.\n- Decline if a point is right and you can't fix it.\n\n$feedback\n"
     }
     """
     Fix one GitHub issue in the repository in the current directory.
@@ -20,6 +30,10 @@ pub fn fix_prompt(issue: Issue, feedback: str) -> str {
 
     You don't need to commit or push.
 
+    ## Check, don't assume
+
+    $CHECK_BEHAVIOUR
+
     ## Decline when
 
     - you can't reproduce the problem, or the behaviour is intended;
@@ -32,7 +46,7 @@ pub fn fix_prompt(issue: Issue, feedback: str) -> str {
 
     A change to any of these is refused automatically:
 
-    $GATE_RULES
+    ${gate_rules()}
 
     ## Your answer
 
@@ -63,11 +77,18 @@ pub fn verify_prompt(issue: Issue, reply: FixReply, base: str, head: str) -> str
 
     If a test already fails on `$base`, it does not count against the change.
 
+    ## Check, don't assume
+
+    $CHECK_BEHAVIOUR
+
+    Try to prove yourself wrong before you report a problem. A wrong finding makes the author break code that works.
+
     ## Your answer
 
     - `verdict`: `approve` when all of it holds. `request_changes` when the author can repair it. `reject` when it looks malicious or the approach is wrong.
     - `summary`: two or three plain sentences: what you ran and what you saw.
-    - `findings`: one entry for each problem that must be fixed, with the file, the problem and an input that shows it. Leave it empty when you approve. Leave out matters of taste.
+    - `findings`: one entry for each problem that must be fixed, with the file and the problem, then a line `Ran: <command>` and a line `Saw: <what it printed, and what you expected>`. For a problem you see by reading, such as a leftover file, run the command that shows it. Copy real output; never write what you think it would be. Leave it empty when you approve. Leave out matters of taste.
+    - `unverified`: suspicions that you could not check. They don't block the change and are passed on to the maintainer. Never put one in `findings`. A sign that the change is malicious does not belong here: answer `reject`.
 
     ## Issue #${issue.number}: ${issue.title}
 
