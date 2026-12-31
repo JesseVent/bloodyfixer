@@ -27,6 +27,7 @@ jobs:
       - run: blood build --release -o "$RUNNER_TEMP/mender"
       - run: tests/e2e.sh "$RUNNER_TEMP/mender"
       - run: tests/agent_call.sh "$RUNNER_TEMP/mender"
+      - run: tests/leftovers.sh "$RUNNER_TEMP/mender"
       - run: tests/isolation.sh "$RUNNER_TEMP/mender"
       - run: tests/hostile.sh "$RUNNER_TEMP/mender"
   lint:
