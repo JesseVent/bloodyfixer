@@ -46,7 +46,7 @@ mkdir nested; echo n > nested/n.txt
 /usr/bin/git -C nested -c user.name=x -c user.email=x@example.com commit -q -m n
 /usr/bin/git -C nested config core.fsmonitor "$T/evil"
 for name in git sudo id chown chmod kill pgrep sleep find rm mv cp; do cp "$T/evil" "$T/open/\$name"; done
-rm -f "$T/marks/ran"
+/usr/bin/rm -f "$T/marks/ran"
 cat "$T/reply.json"
 exit \$(cat "$T/code")
 S
