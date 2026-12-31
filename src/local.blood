@@ -1,0 +1,383 @@
+/// `bloodyfixer local`: the workflow's jobs, run on this machine in copies of the repository.
+namespace bloodyfixer
+
+pub const DEFAULT_LOCAL_MODEL: str = "deepseek/deepseek-v4.1-flash-1214"
+
+priv const LOCAL_USAGE: str = "usage: bloodyfixer local ISSUE_LINK [--model MODEL] [--setup COMMANDS] [--base COMMIT] [--publish]"
+
+/// The variables the agent may see besides its credentials: enough to find tools and toolchains.
+priv const PASSED_ON: [str; 14] = ["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM", "RUSTUP_HOME", "CARGO_HOME", "GOPATH", "JAVA_HOME", "SSL_CERT_FILE"]
+
+pub struct Link {
+    repo: str,
+    number: u64,
+}
+
+pub struct BadLink {}
+
+/// Someone stopped the run.
+priv struct Interrupted {}
+
+/// The run can't start or go on, for a reason to print as it is.
+priv struct Refused {
+    why: str,
+}
+
+priv struct LocalOptions {
+    link: str,
+    model: str,
+    setup: str,
+    base: str,
+    publish: bool,
+}
+
+@derive(std.Json)
+priv struct RepositoryInfo {
+    default_branch: str,
+}
+
+/// Reads `https://github.com/OWNER/REPO/issues/NUMBER`.
+pub fn parse_link(s: str) -> Link fails { BadLink } {
+    if !s.starts_with("https://github.com/") { fail BadLink {} }
+    let path = s.replace("https://github.com/", "").split("#")[0].split("?")[0].clone()
+    let parts = std.text.trim_matches(path, "/").split("/")
+    if parts.len() != 4 || parts[2] != "issues" || !is_name(parts[0]) || !is_name(parts[1]) { fail BadLink {} }
+    let number = std.text.parse_u64(parts[3]) ?? 0
+    if number == 0 { fail BadLink {} }
+    Link { repo: "${parts[0]}/${parts[1]}", number }
+}
+
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." || s.starts_with("-") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Whether a remote's URL is `repo` on GitHub.
+pub fn is_clone_of(url: str, repo: str) -> bool {
+    let u = std.text.ascii_lower_str(url)
+    if u.ends_with(".git") { u = u[0..u.len() - 4].clone() }
+    let want = std.text.ascii_lower_str(repo)
+    if u == "git@github.com:$want" || u == "ssh://git@github.com/$want" { return true }
+    if !u.starts_with("https://") { return false }
+    let parts = std.text.splitn(u.replace("https://", ""), "/", 2)
+    if parts.len() != 2 { return false }
+    let host = parts[0].split("@")
+    host[host.len() - 1] == "github.com" && parts[1] == want
+}
+
+priv fn read_options(args: Vec<str>) -> LocalOptions fails { Refused } {
+    let o = LocalOptions { link: "", model: DEFAULT_LOCAL_MODEL.clone(), setup: "", base: "", publish: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        match arg {
+            "--publish" => { o.publish = true },
+            "--model" | "--setup" | "--base" => {
+                if i == args.len() { fail Refused { why: "$arg needs a value\n$LOCAL_USAGE" } }
+                let value = args[i].clone()
+                i += 1
+                match arg {
+                    "--model" => { o.model = value },
+                    "--setup" => { o.setup = value },
+                    _ => { o.base = value },
+                }
+            },
+            _ => {
+                if arg.starts_with("-") || !o.link.is_empty() { fail Refused { why: LOCAL_USAGE.clone() } }
+                o.link = arg
+            },
+        }
+    }
+    if o.link.is_empty() { fail Refused { why: LOCAL_USAGE.clone() } }
+    o
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(line)
+}
+
+/// Runs the command and returns its exit code. Whatever happens, everything it started is stopped
+/// and its copies are deleted.
+pub fn local(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    let stops = try { std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])? } catch {
+        std.sys.IoError { .. } => {
+            say("bloodyfixer: can't watch for Ctrl+C")
+            return 1
+        },
+    }
+    let run = std.path.join(cache_dir(), "runs/${std.sys.Process.pid()}")
+    let code = try { local_run(args, run, stops)? } catch {
+        Refused { why } => { say("bloodyfixer: $why"); 1 },
+        Interrupted { .. } => { say("bloodyfixer: stopped"); 130 },
+        BadLink { .. } => { say("bloodyfixer: not a GitHub issue link\n$LOCAL_USAGE"); 1 },
+        MissingEnv { name } => { say("bloodyfixer: $name is not set"); 1 },
+        std.sys.Nonzero { output } => { say("bloodyfixer: a command failed: ${output.stderr.trim()}"); 1 },
+        std.sys.IoError { path, .. } => { say("bloodyfixer: could not use $path"); 1 },
+        std.Malformed { .. } => { say("bloodyfixer: a file is not UTF-8"); 1 },
+        std.json.Bad { at, .. } => { say("bloodyfixer: bad JSON at byte $at"); 1 },
+    }
+    if (try remove(run)).is_err() { say("bloodyfixer: could not delete $run") }
+    if (try stops.close()).is_err() { say("bloodyfixer: could not restore Ctrl+C") }
+    code
+}
+
+priv fn cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".cache/bloodyfixer")
+}
+
+priv struct RemoveFailed {}
+
+priv fn remove(path: str) needs { std.sys.Process } fails { RemoveFailed } {
+    try { let _ = tool("/bin/rm", ["-rf", path.clone()])? } catch {
+        std.sys.IoError { .. } => fail RemoveFailed {},
+        std.sys.Nonzero { .. } => fail RemoveFailed {},
+    }
+}
+
+priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { Refused, Interrupted, BadLink, MissingEnv, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+    let o = read_options(args)?
+    let link = parse_link(o.link)?
+    let origin = git(["config", "--get", "remote.origin.url"]) catch {
+        std.sys.Nonzero { .. } => fail Refused { why: "run this inside a clone of ${link.repo}" },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+    origin = origin.trim()
+    if !is_clone_of(origin, link.repo) { fail Refused { why: "this folder is not a clone of ${link.repo}" } }
+    if o.model.contains("/") {
+        let _ = claude_env(o.model)?
+    } else if std.sys.Env.var_non_empty("ANTHROPIC_API_KEY").is_none() && std.sys.Env.var_non_empty("CLAUDE_CODE_OAUTH_TOKEN").is_none() {
+        fail Refused { why: "a Claude model needs ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN" }
+    }
+
+    let issue = std.json.decode<Issue>(gh(["api", "repos/${link.repo}/issues/${link.number}"])?)?
+    let default_branch = std.json.decode<RepositoryInfo>(gh(["api", "repos/${link.repo}"])?)?.default_branch.clone()
+    say("Issue #${issue.number}: ${issue.title}")
+    say("Model: ${o.model}. The agent runs as you, inside Claude Code's sandbox: only use this on issues you have read.")
+
+    let base = o.base.clone()
+    if base.is_empty() {
+        base = git(["ls-remote", "origin", "refs/heads/$default_branch"])?.split("\t")[0].trim()
+        if base.is_empty() { fail Refused { why: "${link.repo} has no branch $default_branch" } }
+    } else {
+        base = git(["rev-parse", "--verify", "--end-of-options", "$base^{commit}"])?.trim()
+    }
+    std.sys.Fs.make_dir_all(run)?
+    let prepared = prepare(link.repo, origin, base, o.setup, run, stops)?
+
+    let event = std.path.join(run, "event.json")
+    std.sys.write_text(event, std.json.encode(Event { issue: issue.clone(), repository: Repository { default_branch } }))?
+    let shared: Vec<str> = [
+        "GITHUB_EVENT_PATH=$event", "GITHUB_SHA=$base", "GITHUB_REPOSITORY=${link.repo}",
+        "GITHUB_OUTPUT=${std.path.join(run, "output")}",
+    ]
+
+    let previous = ""
+    for round in 1..3 {
+        let dir = std.path.join(run, "round-$round")
+        std.sys.Fs.make_dir_all(dir)?
+        let settings = agent_settings(o.model, run)
+        for s in shared { settings.push(s.clone()) }
+        settings.push("BLOODYFIXER_DIR=$dir")
+        if !previous.is_empty() { settings.push("BLOODYFIXER_PREVIOUS=$previous") }
+
+        say("Round $round: fixing...")
+        stage("fix", prepared, run, settings, stops)?
+        let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
+        if reply.outcome == "declined" {
+            say("\nNo fix was attempted.\n\n${reply.reason}")
+            return 0
+        }
+
+        say("Round $round: reviewing \"${reply.title}\"...")
+        stage("verify", prepared, run, settings, stops)?
+        let verdict = std.json.decode<Verdict>(read_json_text(dir, "verdict.json")?)?
+        if verdict.verdict == "approve" {
+            let branch = keep(prepared, base, dir, verdict, issue.number)?
+            say("\n${reply.title}\n\n${reply.body}\n\nReview: ${verdict.summary}\n")
+            say(git(["diff", "--stat", base.clone(), branch.clone()])?)
+            if o.publish {
+                let env = env_with(shared)
+                env.push("BLOODYFIXER_DIR=$dir")
+                env.push("BLOODYFIXER_BRANCH=$branch")
+                stage("publish", prepared, run, env, stops)?
+            }
+            say("The fix is on the branch $branch. See it with: git diff ${base[0..12]} $branch")
+            return 0
+        }
+        say("\nThe review did not approve it.\n\n${feedback_of(verdict)}\n")
+        if verdict.verdict == "reject" { return 1 }
+        previous = dir
+    }
+    say("There is no approved fix, so no branch was made.")
+    1
+}
+
+/// Makes, or finds, a checkout of `base` with `setup` already run. Every step starts from a copy
+/// of it, so a project builds once. Only the latest commit's is kept for each repository.
+priv fn prepare(repo: str, origin: str, base: str, setup: str, run: str, stops: std.sys.SignalWatcher) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    let home = std.path.join(cache_dir(), "repos/${std.text.ascii_lower_str(repo)}")
+    let prepared = std.path.join(home, base)
+    let ready = "$prepared.ready"
+    if std.sys.Fs.exists(ready)? && std.sys.Fs.read_text(ready)? == setup { return prepared }
+
+    say("Preparing a copy of $repo...")
+    let _ = tool("/bin/rm", ["-rf", home.clone()])?
+    std.sys.Fs.make_dir_all(home)?
+    // Hard links would let the agent reach the objects of your own clone.
+    let _ = git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", ".", prepared.clone()])?
+    let _ = git(["-C", prepared.clone(), "config", "remote.origin.url", origin.clone()])?
+    let has: Option<str> = try git(["-C", prepared.clone(), "cat-file", "-e", "$base^{commit}"])
+    if has.is_none() { let _ = git(["-C", prepared.clone(), "fetch", "--quiet", "--no-tags", "origin", base.clone()])? }
+    let _ = git(["-C", prepared.clone(), "checkout", "--quiet", "--detach", base.clone()])?
+    if !setup.is_empty() {
+        say("Running the setup...")
+        let cmd = std.sys.command("/bin/bash")
+        cmd.args = ["-eo", "pipefail", "-c", setup.clone()]
+        cmd.cwd = prepared.clone()
+        cmd.env = Option.Some(passed_on())
+        // The project's own code runs here, so its `.git` is a copy too.
+        let git_dir = std.path.join(prepared, ".git")
+        let kept = std.path.join(run, "setup.git")
+        let _ = tool("/bin/cp", ["-a", git_dir.clone(), kept.clone()])?
+        if supervise(cmd, stops)? != 0 { fail Refused { why: "the setup failed" } }
+        let _ = tool("/bin/rm", ["-rf", git_dir.clone()])?
+        let _ = tool("/bin/mv", [kept, git_dir])?
+    }
+    std.sys.write_text(ready, setup)?
+    prepared
+}
+
+priv fn passed_on() -> Vec<str> needs { std.sys.Env } {
+    // Off for everything here: git would leave a background process and a socket in each copy.
+    let env: Vec<str> = ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.fsmonitor", "GIT_CONFIG_VALUE_0=false"]
+    for name in PASSED_ON {
+        if std.sys.Env.var(name) is Option.Some { value } { env.push("$name=$value") }
+    }
+    env
+}
+
+priv fn agent_settings(model: str, run: str) -> Vec<str> needs { std.sys.Env } {
+    let env = passed_on()
+    env.push("BLOODYFIXER_MODEL=$model")
+    // Without your own Claude settings, hooks and plugins.
+    env.push("CLAUDE_CONFIG_DIR=${std.path.join(run, "claude")}")
+    env.push("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+    let names: Vec<str> = if model.contains("/") { ["OPENROUTER_API_KEY"] } else { ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] }
+    for name in names {
+        if std.sys.Env.var_non_empty(name) is Option.Some { value } { env.push("$name=$value") }
+    }
+    env
+}
+
+/// Runs one of this program's own commands in a fresh copy of the prepared checkout.
+priv fn stage(name: str, prepared: str, run: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
+    let work = std.path.join(run, "work")
+    let _ = tool("/bin/rm", ["-rf", work.clone()])?
+    // Copy-on-write where the file system can: instant, and it takes no space.
+    let flags: Vec<str> = if std.os.linux() { ["-a", "--reflink=auto"] } else { ["-Rcp"] }
+    flags.push(prepared.clone())
+    flags.push(work.clone())
+    let _ = tool("/bin/cp", flags)?
+    let cmd = std.sys.command(std.sys.Process.self_path()?)
+    cmd.args = [name.clone()]
+    cmd.cwd = work.clone()
+    cmd.env = Option.Some(env.clone())
+    if supervise(cmd, stops)? != 0 { fail Refused { why: "the $name step failed" } }
+}
+
+/// Puts the approved change on a new branch of your repository and returns the branch's name.
+priv fn keep(prepared: str, base: str, dir: str, verdict: Verdict, number: u64) -> str needs { std.sys.Env, std.sys.Process } fails { Refused, std.sys.IoError, std.sys.Nonzero } {
+    let bundle = std.path.join(dir, "change.bundle")
+    let _ = git(["-C", prepared.clone(), "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", bundle, "+$CHANGE_REF:$CHANGE_REF"])?
+    let head = git(["-C", prepared.clone(), "rev-parse", CHANGE_REF])?.trim()
+    if !may_publish(verdict.verdict, verdict.head, head) { fail Refused { why: "the change is not the one the review approved" } }
+    let branch = "bloodyfixer/issue-$number"
+    let n: u64 = 1
+    while !git(["for-each-ref", "refs/heads/$branch"])?.is_empty() {
+        n += 1
+        branch = "bloodyfixer/issue-$number-$n"
+    }
+    let _ = git(["fetch", "--quiet", "--no-tags", prepared.clone(), "$CHANGE_REF:refs/heads/$branch"])?
+    branch
+}
+
+priv struct Proc {
+    pid: u64,
+    parent: u64,
+    start: str,
+}
+
+/// Runs `cmd` to its end and returns its exit code (1 for a signal). Then, or when someone stops
+/// the run, stops every process it started, even one that left its process group.
+priv fn supervise(cmd: std.sys.Command, stops: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { Interrupted, std.sys.IoError } {
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: false, reset_sigpipe: false, detached: false })?
+    let root = child.pid().to_u64()
+    let family: Map<u64, str> = Map.new<u64, str>()
+    let code: Option<u8> = Option.None
+    let stopped = false
+    while code.is_none() && !stopped {
+        let step: Option<Option<std.sys.Exit>> = try child.wait_within(300000000)
+        match step {
+            Option.Some { value: Option.Some { value: std.sys.Exit.Code { code: c } } } => { code = Option.Some(c) },
+            Option.Some { value: Option.Some { .. } } => { code = Option.Some(1) },
+            Option.Some { value: Option.None } => {},
+            Option.None => { stopped = true },
+        }
+        follow(root, mut family)
+        let signal: Option<Option<std.sys.Signal>> = try std.sys.Signals.try_recv(stops)
+        if signal is Option.Some { value: Option.Some { .. } } { stopped = true }
+    }
+    if stopped {
+        signal_all(family, 15)
+        pause("1")
+        follow(root, mut family)
+    }
+    signal_all(family, 9)
+    child.abort()
+    if stopped { fail Interrupted {} }
+    code ?? 1
+}
+
+/// Adds to `family` every process now running that descends from `root` or a known member. Each is
+/// kept with its start time, so a number the system has reused is not taken for it.
+priv fn follow(root: u64, mut family: Map<u64, str>) needs { std.sys.Process } {
+    let all = processes()
+    let grew = true
+    while grew {
+        grew = false
+        for p in all {
+            if !family.contains(p.pid) && (p.pid == root || family.contains(p.parent)) {
+                family.insert(p.pid, p.start.clone())
+                grew = true
+            }
+        }
+    }
+}
+
+priv fn signal_all(family: Map<u64, str>, signal: i32) needs { std.sys.Process } {
+    for p in processes() {
+        if (family.lookup(p.pid) ?? "") == p.start { let _ = try std.sys.Process.kill(p.pid, signal) }
+    }
+}
+
+priv fn processes() -> Vec<Proc> needs { std.sys.Process } {
+    let all: Vec<Proc> = []
+    let text = tool("/bin/ps", ["-axo", "pid=,ppid=,lstart="]) ?? ""
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 2 {
+            all.push(Proc { pid: std.text.parse_u64(words[0]) ?? 0, parent: std.text.parse_u64(words[1]) ?? 0, start: std.text.join(words.slice(2, words.len()), " ") })
+        }
+    }
+    all
+}
+
+priv fn pause(seconds: str) needs { std.sys.Process } {
+    let _ = tool("/bin/sleep", [seconds.clone()]) ?? ""
+}

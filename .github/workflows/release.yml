@@ -1,7 +1,7 @@
 name: release
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*.*"]
 permissions:
   contents: write
 env:
@@ -23,8 +23,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood test
-      - run: blood build --release -o mender-linux-x86_64
-      - run: sha256sum mender-linux-x86_64 | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: gh release create "$GITHUB_REF_NAME" mender-linux-x86_64 --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Linux x86_64 binary used by the Mender workflow."
+      - run: blood build --release -o bloodyfixer-linux-x86_64
+      - run: sha256sum bloodyfixer-linux-x86_64 | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: gh release create "$GITHUB_REF_NAME" bloodyfixer-linux-x86_64 --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Linux x86_64 binary used by the Bloodyfixer workflow."
         env:
           GH_TOKEN: ${{ github.token }}

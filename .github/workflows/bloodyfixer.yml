@@ -1,12 +1,12 @@
 # The workflow customers call. See README.md for the few lines that go in their repository.
 #
 # Only `publish` can write to the repository, and it runs no agent and no repository code.
-name: mender
+name: bloodyfixer
 on:
   workflow_call:
     inputs:
       model:
-        description: Claude model for both agents
+        description: Model for both agents. One with a slash in its name runs through OpenRouter.
         type: string
         default: opus
       max_budget_usd:
@@ -22,16 +22,18 @@ on:
         description: Set this or claude_code_oauth_token
       claude_code_oauth_token:
         description: From `claude setup-token`, to use a Claude subscription
+      openrouter_api_key:
+        description: For a model that runs through OpenRouter
 
 permissions: {}
 
 concurrency:
-  group: mender-issue-${{ github.event.issue.number }}
+  group: bloodyfixer-issue-${{ github.event.issue.number }}
 
 env:
-  MENDER_REPO: JesseVent/mender
-  MENDER_VERSION: v0.1.5
-  MENDER_SHA256: 13c2f7b23e8c5b7f22bc37c2daefad2a2d900cd6c34115c5c03a9ad1733fafa8
+  BLOODYFIXER_REPO: JesseVent/bloodyfixer
+  BLOODYFIXER_VERSION: v0.2.0
+  BLOODYFIXER_SHA256: c37125caaf0e8d23f85743360981466f3e58d983caa6cf88f30f1f3d102cc389
   CLAUDE_VERSION: 2.1.358
 
 jobs:
@@ -50,28 +52,28 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - &install_mender
-        name: Install Mender
+      - &install_bloodyfixer
+        name: Install Bloodyfixer
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/mender"
-          gh release download "$MENDER_VERSION" --repo "$MENDER_REPO" --pattern mender-linux-x86_64 --output "$RUNNER_TEMP/bin/mender"
-          echo "$MENDER_SHA256  $RUNNER_TEMP/bin/mender" | sha256sum -c
-          chmod +x "$RUNNER_TEMP/bin/mender"
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/bloodyfixer"
+          gh release download "$BLOODYFIXER_VERSION" --repo "$BLOODYFIXER_REPO" --pattern bloodyfixer-linux-x86_64 --output "$RUNNER_TEMP/bin/bloodyfixer"
+          echo "$BLOODYFIXER_SHA256  $RUNNER_TEMP/bin/bloodyfixer" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/bin/bloodyfixer"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-          echo "MENDER_DIR=$RUNNER_TEMP/mender" >> "$GITHUB_ENV"
+          echo "BLOODYFIXER_DIR=$RUNNER_TEMP/bloodyfixer" >> "$GITHUB_ENV"
       - &install_claude
         name: Install Claude Code
         run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
       # The agent and all repository code run as this user. It has no sudo, and owns only the
-      # working tree, so it can't write a verdict, a job output or the Mender binary.
+      # working tree, so it can't write a verdict, a job output or the Bloodyfixer binary.
       - &create_agent_user
         name: Create the agent's user
         run: |
-          sudo useradd --create-home mender-agent
+          sudo useradd --create-home bloodyfixer-agent
           chmod o+x "$HOME"
-          echo "MENDER_AGENT_USER=mender-agent" >> "$GITHUB_ENV"
+          echo "BLOODYFIXER_AGENT_USER=bloodyfixer-agent" >> "$GITHUB_ENV"
       # Claude Code's sandbox needs both. It keeps commands away from its own process, its
       # credentials and most of the internet. Ubuntu blocks bubblewrap without a profile. The last line fails here if it still doesn't work.
       - &install_sandbox
@@ -80,7 +82,7 @@ jobs:
           sudo apt-get install -y -qq bubblewrap socat || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat; }
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
           sudo apparmor_parser --replace /etc/apparmor.d/bwrap
-          sudo -u mender-agent bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true
+          sudo -u bloodyfixer-agent bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true
       # Runs before the change and the agent arrive, with open internet and no credentials.
       - &project_setup
         name: Set up the project
@@ -91,25 +93,26 @@ jobs:
           # Dependencies' build scripts run here. Git runs programs named in .git, so setup gets a
           # copy that is thrown away, and nothing it started may outlive it.
           cp -a .git "$RUNNER_TEMP/kept.git"
-          sudo chown -R -h mender-agent .
-          sudo -H -u mender-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
-          sudo pkill -KILL -u mender-agent || true
+          sudo chown -R -h bloodyfixer-agent .
+          sudo -H -u bloodyfixer-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
+          sudo pkill -KILL -u bloodyfixer-agent || true
           sudo chown -R -h "$(id -u)" .
           rm -rf .git
           mv "$RUNNER_TEMP/kept.git" .git
       - id: run
-        run: mender fix
+        run: bloodyfixer fix
         env: &agent_env
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
-          MENDER_MODEL: ${{ inputs.model }}
-          MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+          OPENROUTER_API_KEY: ${{ secrets.openrouter_api_key }}
+          BLOODYFIXER_MODEL: ${{ inputs.model }}
+          BLOODYFIXER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
       - uses: actions/upload-artifact@v7
         with:
           name: fix-1
           path: |
-            ${{ runner.temp }}/mender/result.json
-            ${{ runner.temp }}/mender/change.bundle
+            ${{ runner.temp }}/bloodyfixer/result.json
+            ${{ runner.temp }}/bloodyfixer/change.bundle
 
   verify1:
     needs: fix1
@@ -123,7 +126,7 @@ jobs:
       problem: ${{ steps.run.outputs.problem }}
     steps:
       - *checkout
-      - *install_mender
+      - *install_bloodyfixer
       - *install_claude
       - *create_agent_user
       - *install_sandbox
@@ -131,14 +134,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
-          path: ${{ runner.temp }}/mender
+          path: ${{ runner.temp }}/bloodyfixer
       - id: run
-        run: mender verify
+        run: bloodyfixer verify
         env: *agent_env
       - uses: actions/upload-artifact@v7
         with:
           name: verdict-1
-          path: ${{ runner.temp }}/mender/verdict.json
+          path: ${{ runner.temp }}/bloodyfixer/verdict.json
 
   fix2:
     needs: verify1
@@ -152,7 +155,7 @@ jobs:
       problem: ${{ steps.run.outputs.problem }}
     steps:
       - *checkout
-      - *install_mender
+      - *install_bloodyfixer
       - *install_claude
       - *create_agent_user
       - *install_sandbox
@@ -166,19 +169,20 @@ jobs:
           name: verdict-1
           path: ${{ runner.temp }}/previous
       - id: run
-        run: mender fix
+        run: bloodyfixer fix
         env:
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
-          MENDER_MODEL: ${{ inputs.model }}
-          MENDER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
-          MENDER_PREVIOUS: ${{ runner.temp }}/previous
+          OPENROUTER_API_KEY: ${{ secrets.openrouter_api_key }}
+          BLOODYFIXER_MODEL: ${{ inputs.model }}
+          BLOODYFIXER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
+          BLOODYFIXER_PREVIOUS: ${{ runner.temp }}/previous
       - uses: actions/upload-artifact@v7
         with:
           name: fix-2
           path: |
-            ${{ runner.temp }}/mender/result.json
-            ${{ runner.temp }}/mender/change.bundle
+            ${{ runner.temp }}/bloodyfixer/result.json
+            ${{ runner.temp }}/bloodyfixer/change.bundle
 
   verify2:
     needs: fix2
@@ -192,7 +196,7 @@ jobs:
       problem: ${{ steps.run.outputs.problem }}
     steps:
       - *checkout
-      - *install_mender
+      - *install_bloodyfixer
       - *install_claude
       - *create_agent_user
       - *install_sandbox
@@ -200,14 +204,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: fix-2
-          path: ${{ runner.temp }}/mender
+          path: ${{ runner.temp }}/bloodyfixer
       - id: run
-        run: mender verify
+        run: bloodyfixer verify
         env: *agent_env
       - uses: actions/upload-artifact@v7
         with:
           name: verdict-2
-          path: ${{ runner.temp }}/mender/verdict.json
+          path: ${{ runner.temp }}/bloodyfixer/verdict.json
 
   publish:
     needs: [verify1, verify2]
@@ -223,17 +227,17 @@ jobs:
       ROUND: ${{ needs.verify1.outputs.outcome == 'approve' && '1' || '2' }}
     steps:
       - *checkout
-      - *install_mender
+      - *install_bloodyfixer
       - uses: actions/download-artifact@v8
         with:
           name: fix-${{ env.ROUND }}
-          path: ${{ runner.temp }}/mender
+          path: ${{ runner.temp }}/bloodyfixer
       - uses: actions/download-artifact@v8
         with:
           name: verdict-${{ env.ROUND }}
-          path: ${{ runner.temp }}/mender
+          path: ${{ runner.temp }}/bloodyfixer
       - id: run
-        run: mender publish
+        run: bloodyfixer publish
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -246,29 +250,29 @@ jobs:
       contents: read
       issues: write
     steps:
-      - *install_mender
+      - *install_bloodyfixer
       # One by one: downloading "all" skips the per-artifact folder when there is only one.
       - uses: actions/download-artifact@v8
         if: needs.fix1.outputs.outcome != ''
         with:
           name: fix-1
-          path: ${{ runner.temp }}/mender/fix-1
+          path: ${{ runner.temp }}/bloodyfixer/fix-1
       - uses: actions/download-artifact@v8
         if: needs.verify1.outputs.outcome != ''
         with:
           name: verdict-1
-          path: ${{ runner.temp }}/mender/verdict-1
+          path: ${{ runner.temp }}/bloodyfixer/verdict-1
       - uses: actions/download-artifact@v8
         if: needs.fix2.outputs.outcome != ''
         with:
           name: fix-2
-          path: ${{ runner.temp }}/mender/fix-2
+          path: ${{ runner.temp }}/bloodyfixer/fix-2
       - uses: actions/download-artifact@v8
         if: needs.verify2.outputs.outcome != ''
         with:
           name: verdict-2
-          path: ${{ runner.temp }}/mender/verdict-2
-      - run: mender report
+          path: ${{ runner.temp }}/bloodyfixer/verdict-2
+      - run: bloodyfixer report
         env:
           GH_TOKEN: ${{ github.token }}
-          MENDER_NEEDS: ${{ toJSON(needs) }}
+          BLOODYFIXER_NEEDS: ${{ toJSON(needs) }}

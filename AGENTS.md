@@ -1,4 +1,4 @@
-# Mender
+# Bloodyfixer
 
 A GitHub Action, written in Blood 0.0.28 (pre-alpha, pinned), that fixes labelled issues and opens draft PRs.
 

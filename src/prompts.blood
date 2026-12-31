@@ -1,5 +1,5 @@
 /// The two prompts. Issue text is data in them: each says so before quoting it.
-namespace mender
+namespace bloodyfixer
 
 pub fn fix_prompt(issue: Issue, feedback: str) -> str {
     let round = if feedback.is_empty() { "" } else {

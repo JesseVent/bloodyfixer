@@ -1,4 +1,4 @@
-namespace mender
+namespace bloodyfixer
 
 priv const OLD: str = "1111111111111111111111111111111111111111"
 priv const NEW: str = "2222222222222222222222222222222222222222"

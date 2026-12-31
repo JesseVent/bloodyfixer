@@ -1,5 +1,5 @@
 /// How a run ended, and what the issue is told about it.
-namespace mender
+namespace bloodyfixer
 
 @derive(std.Json)
 pub struct Outputs {
@@ -69,10 +69,10 @@ priv fn said(j: Job, outcome: str) -> bool {
 pub fn comment(e: Ending, text: str, run_url: str) -> str {
     let said = quiet(clip(text.trim(), 6000))
     match e {
-        Ending.Published => "Mender opened a draft pull request. [Run]($run_url)",
-        Ending.Declined { .. } => "**Mender did not attempt a fix.**\n\n$said\n\n[Run]($run_url)",
-        Ending.NotApproved { .. } => "**Mender wrote a fix, but its own review did not approve it,** so nothing was pushed.\n\n$said\n\n[Run]($run_url)",
-        Ending.Failed { job } => "**Mender failed** in the `$job` job. This says nothing about the issue itself.\n\n$said\n\n[See the run]($run_url), then remove and add the label to try again.",
+        Ending.Published => "Bloodyfixer opened a draft pull request. [Run]($run_url)",
+        Ending.Declined { .. } => "**Bloodyfixer did not attempt a fix.**\n\n$said\n\n[Run]($run_url)",
+        Ending.NotApproved { .. } => "**Bloodyfixer wrote a fix, but its own review did not approve it,** so nothing was pushed.\n\n$said\n\n[Run]($run_url)",
+        Ending.Failed { job } => "**Bloodyfixer failed** in the `$job` job. This says nothing about the issue itself.\n\n$said\n\n[See the run]($run_url), then remove and add the label to try again.",
     }
 }
 

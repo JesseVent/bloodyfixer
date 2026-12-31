@@ -1,6 +1,6 @@
 /// The safety gate: decides from a diff alone whether a change may go further. It looks for
 /// changes that could run code or steer an agent outside review, not for bugs.
-namespace mender
+namespace bloodyfixer
 
 /// The diff could not be read, so nothing is known about it. Never treat this as a pass.
 pub struct BadDiff {
