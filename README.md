@@ -54,7 +54,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: JesseVent/bloodyfixer/.github/workflows/bloodyfixer.yml@v0.2.0
+    uses: JesseVent/bloodyfixer/.github/workflows/bloodyfixer.yml@v0
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -149,4 +149,8 @@ blood check && blood test && blood lint
 blood build -o /tmp/bloodyfixer && tests/e2e.sh /tmp/bloodyfixer
 ```
 
-To release, push a `v*` tag. The release job builds the binary and prints its SHA-256. Put the version and hash in `.github/workflows/bloodyfixer.yml`.
+To release:
+
+1. Push a tag such as `v0.2.1`. The release job builds the binary and prints its SHA-256.
+2. Put the version and hash in `.github/workflows/bloodyfixer.yml`, and merge that to `main`.
+3. Move the `v0` tag to that commit. Users follow `v0`, because the workflow at `v0.2.1` itself was written before its binary existed and holds the previous hash.
