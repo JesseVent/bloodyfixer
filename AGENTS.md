@@ -14,7 +14,7 @@ Each rule is here because its mistake was made at least twice. When you are corr
 
 | Rule | Enforced by |
 |---|---|
-| Trusted code never uses what an agent or a setup can write: files, git configuration, or programs on `PATH`. A new file that this program reads back goes in `cache_dir()`. | `tests/boundaries.sh`, `tests/setup_step.sh`, `tests/hostile.sh`, `tests/isolation.sh` |
+| Trusted code never uses what an agent or a setup can write: files, git configuration, or programs on `PATH`. A new file that this program reads back goes in `cache_dir()`. | `tests/boundaries.sh`, `tests/setup_step.sh`, `tests/after_setup.sh`, `tests/hostile.sh`, `tests/isolation.sh` |
 | An agent never starts from files that the gate refused, on a retry either. | `tests/boundaries.sh` |
 | git starts nothing in the background. Run it through `git()`, and add settings to `QUIET_GIT`. | `tests/boundaries.sh` |
 | What the agents are told is refused is what the gate refuses. Both come from `refused_files()`. | One list, so they can't differ |

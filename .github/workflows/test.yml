@@ -31,6 +31,7 @@ jobs:
       - run: tests/local.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/boundaries.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/setup_step.sh
+      - run: tests/after_setup.sh
       - run: tests/interrupt.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/isolation.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/hostile.sh "$RUNNER_TEMP/bloodyfixer"

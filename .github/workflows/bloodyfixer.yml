@@ -65,7 +65,13 @@ jobs:
           echo "BLOODYFIXER_DIR=$RUNNER_TEMP/bloodyfixer" >> "$GITHUB_ENV"
       - &install_claude
         name: Install Claude Code
-        run: npm install --global "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/claude" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+          # The steps after the project's setup hold the key, and look here first. The setup can
+          # write to other folders on PATH, so every program they start by name must be here.
+          ln -s "$RUNNER_TEMP/claude/bin/claude" "$RUNNER_TEMP/bin/claude"
+          ln -s /bin/bash "$RUNNER_TEMP/bin/bash"
+          cp "$(command -v node)" "$RUNNER_TEMP/bin/node"
       # The agent and all repository code run as this user. It has no sudo, and owns only the
       # working tree, so it can't write a verdict, a job output or the Bloodyfixer binary.
       - &create_agent_user
