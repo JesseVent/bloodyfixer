@@ -239,7 +239,8 @@ priv fn prepare(repo: str, origin: str, base: str, setup: str, run: str, stops: 
     let _ = tool("/bin/rm", ["-rf", home.clone()])?
     std.sys.Fs.make_dir_all(home)?
     // Hard links would let the agent reach the objects of your own clone.
-    let _ = git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", ".", prepared.clone()])?
+    let top = git(["rev-parse", "--show-toplevel"])?.trim()
+    let _ = git(["clone", "--quiet", "--no-checkout", "--no-hardlinks", top, prepared.clone()])?
     let _ = git(["-C", prepared.clone(), "config", "remote.origin.url", origin.clone()])?
     let has: Option<str> = try git(["-C", prepared.clone(), "cat-file", "-e", "$base^{commit}"])
     if has.is_none() { let _ = git(["-C", prepared.clone(), "fetch", "--quiet", "--no-tags", "origin", base.clone()])? }
@@ -319,20 +320,22 @@ priv fn keep(prepared: str, base: str, dir: str, verdict: Verdict, number: u64) 
         n += 1
         branch = "bloodyfixer/issue-$number-$n"
     }
-    let _ = git(["fetch", "--quiet", "--no-tags", prepared.clone(), "$CHANGE_REF:refs/heads/$branch"])?
+    // By commit: another run on this repository may have moved the shared ref since the check.
+    let _ = git(["fetch", "--quiet", "--no-tags", prepared.clone(), "$head:refs/heads/$branch"])?
     branch
 }
 
 priv struct Proc {
     pid: u64,
     parent: u64,
+    group: u64,
     start: str,
 }
 
 /// Runs `cmd` to its end and returns its exit code (1 for a signal). Then, or when someone stops
 /// the run, stops every process it started, even one that left its process group.
 priv fn supervise(cmd: std.sys.Command, stops: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { Interrupted, std.sys.IoError } {
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: false, reset_sigpipe: false, detached: false })?
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: std.sys.StdinMode.Null, stdout: std.sys.Stream.Inherit, stderr: std.sys.Stream.Inherit, own_group: true, reset_sigpipe: false, detached: false })?
     let root = child.pid().to_u64()
     let family: Map<u64, str> = Map.new<u64, str>()
     let code: Option<u8> = Option.None
@@ -360,7 +363,8 @@ priv fn supervise(cmd: std.sys.Command, stops: std.sys.SignalWatcher) -> u8 need
     code ?? 1
 }
 
-/// Adds to `family` every process now running that descends from `root` or a known member. Each is
+/// Adds to `family` every process now running that is in `root`'s group, whoever its parent is by
+/// now, or that descends from `root` or a known member. Each is
 /// kept with its start time, so a number the system has reused is not taken for it.
 priv fn follow(root: u64, mut family: Map<u64, str>) needs { std.sys.Process } {
     let all = processes()
@@ -368,7 +372,7 @@ priv fn follow(root: u64, mut family: Map<u64, str>) needs { std.sys.Process } {
     while grew {
         grew = false
         for p in all {
-            if !family.contains(p.pid) && (p.pid == root || family.contains(p.parent)) {
+            if !family.contains(p.pid) && (p.pid == root || p.group == root || family.contains(p.parent)) {
                 family.insert(p.pid, p.start.clone())
                 grew = true
             }
@@ -384,11 +388,11 @@ priv fn signal_all(family: Map<u64, str>, signal: i32) needs { std.sys.Process }
 
 priv fn processes() -> Vec<Proc> needs { std.sys.Process } {
     let all: Vec<Proc> = []
-    let text = tool("/bin/ps", ["-axo", "pid=,ppid=,lstart="]) ?? ""
+    let text = tool("/bin/ps", ["-axo", "pid=,ppid=,pgid=,lstart="]) ?? ""
     for line in text.lines() {
         let words = std.text.split_whitespace(line)
-        if words.len() > 2 {
-            all.push(Proc { pid: std.text.parse_u64(words[0]) ?? 0, parent: std.text.parse_u64(words[1]) ?? 0, start: std.text.join(words.slice(2, words.len()), " ") })
+        if words.len() > 3 {
+            all.push(Proc { pid: std.text.parse_u64(words[0]) ?? 0, parent: std.text.parse_u64(words[1]) ?? 0, group: std.text.parse_u64(words[2]) ?? 0, start: std.text.join(words.slice(3, words.len()), " ") })
         }
     }
     all
