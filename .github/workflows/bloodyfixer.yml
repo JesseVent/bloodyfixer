@@ -102,9 +102,10 @@ jobs:
           sudo chown -R -h bloodyfixer-agent .
           sudo -H -u bloodyfixer-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
           # The setup can write to some folders on PATH, so what follows comes from the system's.
+          # Full paths for root: its own search starts in /usr/local/bin, which the setup can write to.
           export PATH=/usr/bin:/bin
-          sudo pkill -KILL -u bloodyfixer-agent || true
-          sudo chown -R -h "$(id -u)" .
+          sudo /usr/bin/pkill -KILL -u bloodyfixer-agent || true
+          sudo /usr/bin/chown -R -h "$(id -u)" .
           rm -rf .git
           mv "$RUNNER_TEMP/kept.git" .git
       - id: run
