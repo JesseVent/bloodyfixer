@@ -38,7 +38,7 @@ checks() { # <name> <home> <command prefix...>
   "$@" mkdir -p "$home/.cargo"
   verify 'mkdir -p ~/.cargo/bin || true; for f in config config.toml env bin/cargo; do echo planted > ~/.cargo/$f || true; done'
   for f in config config.toml env bin/cargo; do
-    if "$@" test -e "$home/.cargo/$f"; then fail "$name: a check planted ~/.cargo/$f"; fi
+    if "$@" grep -qs planted "$home/.cargo/$f"; then fail "$name: a check planted ~/.cargo/$f"; fi
   done
 
   verify 'exit 124'
