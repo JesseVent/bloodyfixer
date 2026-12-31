@@ -80,7 +80,10 @@ pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fail
         let parts = std.text.splitn(entry, "\t", 3)
         if parts.len() != 3 { fail BadDiff { detail: "unexpected line count entry" } }
         if parts[0] == "-" && parts[1] == "-" {
-            if !gone.contains(parts[2]) { blocked.push("${parts[2]}: binary file") }
+            if !gone.contains(parts[2]) {
+                blocked.push("${parts[2]}: binary file")
+                paths.push(parts[2].clone())
+            }
         } else {
             lines += count(parts[0])? + count(parts[1])?
         }
