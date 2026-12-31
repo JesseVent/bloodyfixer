@@ -122,13 +122,21 @@ pub fn local(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Proc
         std.Malformed { .. } => { say("bloodyfixer: a file is not UTF-8"); 1 },
         std.json.Bad { at, .. } => { say("bloodyfixer: bad JSON at byte $at"); 1 },
     }
-    if (try remove(run)).is_err() { say("bloodyfixer: could not delete $run") }
+    for path in [run.clone(), work_dir()] {
+        if (try remove(path)).is_err() { say("bloodyfixer: could not delete $path") }
+    }
     if (try stops.close()).is_err() { say("bloodyfixer: could not restore Ctrl+C") }
     code
 }
 
+/// Everything this program reads back. `SANDBOX` denies agents this folder.
 priv fn cache_dir() -> str needs { std.sys.Env } {
     std.path.join(std.sys.Env.var("HOME") ?? "/tmp", ".cache/bloodyfixer")
+}
+
+/// The agent's working tree, the only part of a run it may write to.
+priv fn work_dir() -> str needs { std.sys.Env, std.sys.Process } {
+    "${cache_dir()}-work/${std.sys.Process.pid()}"
 }
 
 priv struct RemoveFailed {}
@@ -168,6 +176,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         base = git(["rev-parse", "--verify", "--end-of-options", "$base^{commit}"])?.trim()
     }
     std.sys.Fs.make_dir_all(run)?
+    std.sys.Fs.make_dir_all("${cache_dir()}-work")?
     let prepared = prepare(link.repo, origin, base, o.setup, run, stops)?
 
     let event = std.path.join(run, "event.json")
@@ -187,7 +196,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         if !previous.is_empty() { settings.push("BLOODYFIXER_PREVIOUS=$previous") }
 
         say("Round $round: fixing...")
-        stage("fix", prepared, run, settings, stops)?
+        stage("fix", prepared, settings, stops)?
         let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
         if reply.outcome == "declined" {
             say("\nNo fix was attempted.\n\n${reply.reason}")
@@ -195,7 +204,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
         }
 
         say("Round $round: reviewing \"${reply.title}\"...")
-        stage("verify", prepared, run, settings, stops)?
+        stage("verify", prepared, settings, stops)?
         let verdict = std.json.decode<Verdict>(read_json_text(dir, "verdict.json")?)?
         if verdict.verdict == "approve" {
             let branch = keep(prepared, base, dir, verdict, issue.number)?
@@ -205,7 +214,7 @@ priv fn local_run(args: Vec<str>, run: str, stops: std.sys.SignalWatcher) -> u8 
                 let env = env_with(shared)
                 env.push("BLOODYFIXER_DIR=$dir")
                 env.push("BLOODYFIXER_BRANCH=$branch")
-                stage("publish", prepared, run, env, stops)?
+                stage("publish", prepared, env, stops)?
             }
             say("The fix is on the branch $branch. See it with: git diff ${base[0..12]} $branch")
             return 0
@@ -276,8 +285,8 @@ priv fn agent_settings(model: str, run: str) -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Runs one of this program's own commands in a fresh copy of the prepared checkout.
-priv fn stage(name: str, prepared: str, run: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
-    let work = std.path.join(run, "work")
+priv fn stage(name: str, prepared: str, env: Vec<str>, stops: std.sys.SignalWatcher) needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { Refused, Interrupted, std.sys.IoError, std.sys.Nonzero } {
+    let work = work_dir()
     let _ = tool("/bin/rm", ["-rf", work.clone()])?
     // Copy-on-write where the file system can: instant, and it takes no space.
     let flags: Vec<str> = if std.os.linux() { ["-a", "--reflink=auto"] } else { ["-Rcp"] }

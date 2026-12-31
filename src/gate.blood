@@ -10,6 +10,8 @@ pub struct BadDiff {
 pub struct Report {
     blocked: Vec<str>,
     warnings: Vec<str>,
+    /// The files refused for their path or kind.
+    paths: Vec<str>,
 }
 
 /// Shown to both agents. Keep in step with the checks below.
@@ -28,6 +30,7 @@ priv const LARGE_DIFF_LINES: u64 = 1000
 pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fails { BadDiff } {
     let blocked: Vec<str> = []
     let warnings: Vec<str> = []
+    let paths: Vec<str> = []
 
     let fields = nul_fields(raw)
     if fields.len() == 0 { fail BadDiff { detail: "the diff is empty" } }
@@ -39,6 +42,7 @@ pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fail
         if meta.len() != 5 || !meta[0].starts_with(":") || path.is_empty() {
             fail BadDiff { detail: "unexpected file entry" }
         }
+        let before = blocked.len()
         if path_reason(path) is Option.Some { value } { blocked.push("$path: $value") }
         match meta[1] {
             "120000" => blocked.push("$path: symlink"),
@@ -46,6 +50,7 @@ pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fail
             "000000" => { let _ = gone.insert(path.clone()) },
             _ => {},
         }
+        if blocked.len() > before { paths.push(path) }
     }
 
     let lines: u64 = 0
@@ -64,7 +69,7 @@ pub fn inspect(raw: str, numstat: str, patch: str, own_repo: str) -> Report fail
         // Headers (`+++ b/path`) are scanned too: skipping them would let `++ https://..` through.
         if line.starts_with("+") { scan_urls(line, own_repo, mut blocked) }
     }
-    Report { blocked, warnings }
+    Report { blocked, warnings, paths }
 }
 
 priv fn nul_fields(s: str) -> Vec<str> {

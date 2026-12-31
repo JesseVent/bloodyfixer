@@ -40,7 +40,11 @@ priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } 
     let feedback = ""
     if std.sys.Env.var("BLOODYFIXER_PREVIOUS") is Option.Some { value } {
         let head = import_change(base, std.path.join(value, "change.bundle"))?
-        let _ = git(["checkout", "--quiet", "--detach", head])?
+        let _ = git(["checkout", "--quiet", "--detach", head.clone()])?
+        // The agent must not start from instructions or configuration that the gate refused.
+        for path in gate(base, head, env("GITHUB_REPOSITORY")?)?.paths {
+            let _ = git(["restore", "--source=$base", "--staged", "--worktree", "--", ":(literal)$path"])?
+        }
         feedback = feedback_of(std.json.decode<Verdict>(read_json_text(value, "verdict.json")?)?)
     }
 

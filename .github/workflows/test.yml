@@ -29,6 +29,8 @@ jobs:
       - run: tests/agent_call.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/leftovers.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/local.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/boundaries.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/setup_step.sh
       - run: tests/interrupt.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/isolation.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/hostile.sh "$RUNNER_TEMP/bloodyfixer"
