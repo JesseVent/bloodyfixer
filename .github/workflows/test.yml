@@ -24,13 +24,15 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - run: blood check
       - run: blood test
-      - run: blood build --release -o "$RUNNER_TEMP/mender"
-      - run: tests/e2e.sh "$RUNNER_TEMP/mender"
-      - run: tests/agent_call.sh "$RUNNER_TEMP/mender"
-      - run: tests/leftovers.sh "$RUNNER_TEMP/mender"
-      - run: tests/isolation.sh "$RUNNER_TEMP/mender"
-      - run: tests/hostile.sh "$RUNNER_TEMP/mender"
-      - run: tests/agent_env.sh "$RUNNER_TEMP/mender"
+      - run: blood build --release -o "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/e2e.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/agent_call.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/leftovers.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/local.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/interrupt.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/isolation.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/hostile.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/agent_env.sh "$RUNNER_TEMP/bloodyfixer"
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

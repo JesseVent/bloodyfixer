@@ -1,4 +1,4 @@
-namespace mender
+namespace bloodyfixer
 
 priv fn envelope(structured: str) -> str {
     "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"x\",\"total_cost_usd\":0.1,\"structured_output\":$structured}"

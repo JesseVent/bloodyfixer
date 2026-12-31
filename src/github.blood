@@ -1,5 +1,5 @@
-/// What Mender reads from GitHub Actions, and the `gh` calls it makes.
-namespace mender
+/// What Bloodyfixer reads from GitHub Actions, and the `gh` calls it makes.
+namespace bloodyfixer
 
 @derive(std.Json)
 pub struct Issue {

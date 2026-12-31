@@ -1,4 +1,4 @@
-namespace mender
+namespace bloodyfixer
 
 priv fn job(name: str, result: str, outputs: str) -> str {
     "\"$name\":{\"result\":\"$result\",\"outputs\":{$outputs}}"
