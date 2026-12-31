@@ -1,0 +1,18 @@
+namespace mender
+
+test "key: either Claude credential is caught before it leaves the job" {
+    for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set(name, "sk-secret")
+            assert (try refuse_key("text with sk-secret inside")) is Result.Err { error: AgentError.LeakedKey }
+            assert (try refuse_key("ordinary text")).is_ok()
+        }
+    }
+}
+
+test "key: an unset or empty credential matches nothing" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("ANTHROPIC_API_KEY", "")
+        assert (try refuse_key("ordinary text")).is_ok()
+    }
+}
