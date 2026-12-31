@@ -48,7 +48,8 @@ priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } 
         feedback = feedback_of(std.json.decode<Verdict>(read_json_text(value, "verdict.json")?)?)
     }
 
-    let reply = read_fix(run_agent(fix_prompt(issue, feedback), FIX_SCHEMA, dir)?)?
+    let prompt = "${check_note(std.sys.Env.var("BLOODYFIXER_CHECK") ?? "")}${fix_prompt(issue, feedback)}"
+    let reply = read_fix(run_agent(prompt, FIX_SCHEMA, dir)?)?
     if reply.outcome == "fixed" {
         let Option.Some(head) = commit_change(base, "${reply.title}\n\nFixes #${issue.number}")? else {
             fail Stopped { problem: "The agent reported a fix but changed no files." }
@@ -74,9 +75,15 @@ priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
         Verdict { verdict: "request_changes", summary: GATE_SUMMARY.clone(), findings: gated.blocked.clone(), head: head.clone() }
     } else {
         let _ = git(["checkout", "--quiet", "--detach", head.clone()])?
-        let r = read_verdict(run_agent(verify_prompt(issue, reply, base, head), VERIFY_SCHEMA, dir)?)?
-        let word = if r.verdict == "approve" && !approved(r) { "request_changes" } else { r.verdict.clone() }
-        Verdict { verdict: word, summary: summary_of(r), findings: r.findings.clone(), head: head.clone() }
+        let check = std.sys.Env.var("BLOODYFIXER_CHECK") ?? ""
+        let failure: Option<str> = if check.trim().is_empty() { Option.None } else { failed_check(check, dir)? }
+        if failure is Option.Some { value } {
+            Verdict { verdict: "request_changes", summary: CHECK_SUMMARY.clone(), findings: [value.clone()], head: head.clone() }
+        } else {
+            let r = read_verdict(run_agent(verify_prompt(issue, reply, base, head), VERIFY_SCHEMA, dir)?)?
+            let word = if r.verdict == "approve" && !approved(r) { "request_changes" } else { r.verdict.clone() }
+            Verdict { verdict: word, summary: summary_of(r), findings: r.findings.clone(), head: head.clone() }
+        }
     }
     std.sys.write_text(std.path.join(dir, "verdict.json"), std.json.encode(verdict))?
     set_output("outcome", verdict.verdict)?
