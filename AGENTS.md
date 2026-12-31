@@ -19,4 +19,4 @@ Each rule is here because its mistake was made at least twice. When you are corr
 | git starts nothing in the background. Run it through `git()`, and add settings to `QUIET_GIT`. | `tests/boundaries.sh` |
 | What the agents are told is refused is what the gate refuses. Both come from `refused_files()`. | One list, so they can't differ |
 | A review finding shows the command that was run and what it printed. | `is_proven()` marks one that doesn't; `src/evidence_tests.blood` |
-| Fix or answer every review comment before merging. | **Nothing yet.** Needs GitHub's "Require conversation resolution before merging" on `main` |
+| Fix or answer every review comment before merging. | Nothing: check for open comments yourself. The GitHub setting that blocks merging was considered and turned down |
