@@ -3,13 +3,20 @@ namespace bloodyfixer
 
 pub const CHANGE_REF: str = "refs/bloodyfixer/change"
 
+/// Off everywhere: git would leave processes behind that write to `.git` while it is moved.
+pub const QUIET_GIT: [str; 3] = ["core.fsmonitor=false", "maintenance.auto=false", "gc.auto=0"]
+
 /// Runs `git` with the repository's hooks off and returns its output. After an isolated
 /// agent, programs are found only in system folders: it can write to some others on `PATH`.
 pub fn git(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let isolated = !(std.sys.Env.var("BLOODYFIXER_AGENT_USER") ?? "").is_empty()
     let cmd = std.sys.command(if isolated { "/usr/bin/env" } else { "git" })
     if isolated { cmd.args = ["PATH=/usr/bin:/bin", "/usr/bin/git"] }
-    for a in ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] { cmd.args.push(a.clone()) }
+    for a in ["-c", "core.hooksPath=/dev/null"] { cmd.args.push(a.clone()) }
+    for setting in QUIET_GIT {
+        cmd.args.push("-c")
+        cmd.args.push(setting.clone())
+    }
     for a in args { cmd.args.push(a.clone()) }
     std.sys.Process.run(cmd)?.stdout.clone()
 }
