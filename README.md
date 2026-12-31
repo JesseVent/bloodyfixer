@@ -27,13 +27,22 @@ jobs:
       contents: write
       pull-requests: write
       issues: write
-    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.4
+    uses: JesseVent/mender/.github/workflows/mender.yml@v0.1.5
     secrets:
       anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-Two settings can go under `with:`. `model` is the Claude model (default `opus`). `max_budget_usd` is the most one agent call may spend (default `3`). A run makes two to four calls.
+Three settings can go under `with:`. `model` is the Claude model (default `opus`). `max_budget_usd` is the most one agent call may spend (default `3`). A run makes two to four calls. `setup` holds commands that prepare your project:
+
+```yaml
+    with:
+      setup: |
+        rustup toolchain install
+        cargo build
+```
+
+They run before each agent starts, as the agent's user, with full internet access. Install toolchains here, because the agent itself can only reach package registries. Building here also saves the agent time. The machine has about 15 GB of free disk space.
 
 ## What happens in a run
 

@@ -186,7 +186,7 @@ priv fn run_as(user: str, claude: Vec<str>, prompt: str, dir: str) -> std.sys.Ou
     // `timeout` runs inside: this process may not signal another user's.
     for a in [
         "--",
-        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CI=true", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
         "/usr/bin/timeout", "--kill-after=10", "$AGENT_TIMEOUT_S",
     ] { args.push(a.clone()) }
     for a in claude { args.push(a.clone()) }

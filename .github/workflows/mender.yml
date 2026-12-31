@@ -13,6 +13,10 @@ on:
         description: Most one agent call may spend. A run makes at most four.
         type: string
         default: "3"
+      setup:
+        description: Commands that prepare the project, such as installing a toolchain
+        type: string
+        default: ""
     secrets:
       anthropic_api_key:
         description: Set this or claude_code_oauth_token
@@ -26,7 +30,7 @@ concurrency:
 
 env:
   MENDER_REPO: JesseVent/mender
-  MENDER_VERSION: v0.1.4
+  MENDER_VERSION: v0.1.5
   MENDER_SHA256: d33006c0b717675f0a186572f69605e863f4d26ed9973b437b6a4a5979b5bee6
   CLAUDE_VERSION: 2.1.358
 
@@ -77,6 +81,16 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
           sudo apparmor_parser --replace /etc/apparmor.d/bwrap
           sudo -u mender-agent bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true
+      # Runs before the change and the agent arrive, with open internet and no credentials.
+      - &project_setup
+        name: Set up the project
+        if: inputs.setup != ''
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: |
+          sudo chown -R mender-agent .
+          sudo -H -u mender-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
+          sudo chown -R "$(id -u)" .
       - id: run
         run: mender fix
         env: &agent_env
@@ -107,6 +121,7 @@ jobs:
       - *install_claude
       - *create_agent_user
       - *install_sandbox
+      - *project_setup
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -135,6 +150,7 @@ jobs:
       - *install_claude
       - *create_agent_user
       - *install_sandbox
+      - *project_setup
       - uses: actions/download-artifact@v8
         with:
           name: fix-1
@@ -174,6 +190,7 @@ jobs:
       - *install_claude
       - *create_agent_user
       - *install_sandbox
+      - *project_setup
       - uses: actions/download-artifact@v8
         with:
           name: fix-2
