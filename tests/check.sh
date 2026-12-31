@@ -72,7 +72,7 @@ checks() { # everything that holds however the agent is isolated
   ok "$1: a passed check leads to a review"
 
   # What the check can reach. It reports in its output, because it may write nowhere else.
-  verify "env; id -un; curl -sm3 https://example.com > /dev/null && echo has-network; echo x > '$T/open/escaped'; echo x > '$T/dir/escaped'; echo x > \"\$TMPDIR/t\" && echo has-tmp; exit 1"
+  verify "env; id -un; curl -sm3 https://example.com > /dev/null && echo has-\"\"network; echo x > '$T/open/escaped' || true; echo x > '$T/dir/escaped' || true; echo x > \"\$TMPDIR/t\" && echo has-\"\"tmp; exit 1"
   ! grep -qE 'sk-or-test|OPENROUTER' "$T/dir/verdict.json" || fail "the check got the key"
   ! grep -q has-network "$T/dir/verdict.json" || fail "the check has network access"
   grep -q has-tmp "$T/dir/verdict.json" || fail "the check has no temporary folder"
