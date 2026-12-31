@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks how Mender calls Claude Code: the task arrives on stdin and the sandbox is always on.
-# Usage: tests/agent_call.sh path/to/mender
+# Checks how Bloodyfixer calls Claude Code: the task arrives on stdin and the sandbox is always on.
+# Usage: tests/agent_call.sh path/to/bloodyfixer
 set -euo pipefail
-MENDER=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+BLOODYFIXER=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 T=$(mktemp -d)
 trap 'cd /; rm -rf "$T"' EXIT
 mkdir "$T/bin" "$T/dir"
@@ -17,12 +17,12 @@ echo '{"type":"result","subtype":"success","is_error":false,"structured_output":
 S
 chmod +x "$T/bin/claude"
 
-export PATH="$T/bin:$PATH" MENDER_DIR="$T/dir" GITHUB_EVENT_PATH="$T/event.json" GITHUB_OUTPUT="$T/output" GITHUB_SHA=unused
+export PATH="$T/bin:$PATH" BLOODYFIXER_DIR="$T/dir" GITHUB_EVENT_PATH="$T/event.json" GITHUB_OUTPUT="$T/output" GITHUB_SHA=unused
 # Longer than a pipe holds (64 KB), so a write that isn't drained would hang or be cut short.
 LONG=$(printf 'x%.0s' $(seq 1 200000))
 echo "{\"issue\":{\"number\":5,\"title\":\"the-issue-title\",\"body\":\"$LONG the-end\"},\"repository\":{\"default_branch\":\"main\"}}" > "$T/event.json"
 cd "$T"
-"$MENDER" fix 2> /dev/null
+"$BLOODYFIXER" fix 2> /dev/null
 
 grep -q the-issue-title "$T/stdin" || fail "the task is not on stdin"
 grep -q 'the-end' "$T/stdin" || fail "a long task is cut short"

@@ -1,5 +1,5 @@
 /// Running Claude Code and reading what it answers.
-namespace mender
+namespace bloodyfixer
 
 @derive(std.Json)
 pub struct FixReply {
@@ -96,7 +96,7 @@ priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { 
 /// on stdin: an issue can be longer than one argument may be, and an agent told to open a file
 /// may not be allowed to. The file is a record for whoever reads the run.
 ///
-/// With `MENDER_AGENT_USER` set, as the workflow does, the agent and everything it starts run as
+/// With `BLOODYFIXER_AGENT_USER` set, as the workflow does, the agent and everything it starts run as
 /// that user. It owns only the working tree, so repository code can't forge a verdict, a job
 /// output or this program.
 pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
@@ -106,16 +106,16 @@ pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, 
     let _ = tool("/bin/chmod", ["644", file.clone()])?
     let claude: Vec<str> = [
         "claude", "-p",
-        "--model", std.sys.Env.var("MENDER_MODEL") ?? "opus",
-        "--max-budget-usd", std.sys.Env.var("MENDER_MAX_BUDGET_USD") ?? "3",
+        "--model", std.sys.Env.var("BLOODYFIXER_MODEL") ?? "opus",
+        "--max-budget-usd", std.sys.Env.var("BLOODYFIXER_MAX_BUDGET_USD") ?? "3",
         "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep",
         "--settings", SANDBOX.clone(),
         "--output-format", "json",
         "--json-schema", schema.clone(),
     ]
-    let user = std.sys.Env.var("MENDER_AGENT_USER") ?? ""
+    let user = std.sys.Env.var("BLOODYFIXER_AGENT_USER") ?? ""
     let out = if user.is_empty() {
-        std.sys.Stdio.eprintln("mender: MENDER_AGENT_USER is not set, so the agent is not isolated")
+        std.sys.Stdio.eprintln("bloodyfixer: BLOODYFIXER_AGENT_USER is not set, so the agent is not isolated")
         run_direct(claude, prompt)?
     } else {
         run_as(user, claude, prompt, dir)?

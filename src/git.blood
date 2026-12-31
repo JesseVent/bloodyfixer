@@ -1,7 +1,7 @@
 /// Thin wrappers over `git`. Each takes an argument list; nothing goes through a shell.
-namespace mender
+namespace bloodyfixer
 
-pub const CHANGE_REF: str = "refs/mender/change"
+pub const CHANGE_REF: str = "refs/bloodyfixer/change"
 
 /// Runs `git` with the repository's hooks off and returns its output. Programs are found only in
 /// system folders: an agent can write to some of the others on a runner's `PATH`.
@@ -20,7 +20,7 @@ pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Pro
     let tree = git(["write-tree"])?.trim()
     if tree == git(["rev-parse", "$base^{tree}"])?.trim() { return Option.None }
     let sha = git([
-        "-c", "user.name=mender", "-c", "user.email=mender@users.noreply.github.com",
+        "-c", "user.name=bloodyfixer", "-c", "user.email=bloodyfixer@users.noreply.github.com",
         "commit-tree", tree, "-p", base.clone(), "-m", message.clone(),
     ])?.trim()
     let _ = git(["update-ref", CHANGE_REF, sha.clone()])?

@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Checks that the agent, and any repository code it runs, can't touch what Mender trusts.
-# Needs Linux and passwordless sudo. Usage: tests/isolation.sh path/to/mender
+# Checks that the agent, and any repository code it runs, can't touch what Bloodyfixer trusts.
+# Needs Linux and passwordless sudo. Usage: tests/isolation.sh path/to/bloodyfixer
 set -euo pipefail
-MENDER=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-AGENT=mender-agent
+BLOODYFIXER=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+AGENT=bloodyfixer-agent
 id "$AGENT" > /dev/null 2>&1 || sudo useradd --create-home "$AGENT"
 T=$(mktemp -d)
 cleanup() { cd /; sudo rm -rf "$T"; }
 trap cleanup EXIT
 chmod 755 "$T"
 mkdir "$T/bin" "$T/dir"
-cp "$MENDER" "$T/bin/mender"
+cp "$BLOODYFIXER" "$T/bin/bloodyfixer"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
-export PATH="$T/bin:$PATH" MENDER_DIR="$T/dir" MENDER_AGENT_USER=$AGENT ANTHROPIC_API_KEY=sk-secret-key GH_TOKEN=gh-secret-token
+export PATH="$T/bin:$PATH" BLOODYFIXER_DIR="$T/dir" BLOODYFIXER_AGENT_USER=$AGENT ANTHROPIC_API_KEY=sk-secret-key GH_TOKEN=gh-secret-token
 export GITHUB_EVENT_PATH="$T/event.json" GITHUB_OUTPUT="$T/output" GITHUB_REPOSITORY=acme/app
 echo '{"issue":{"number":5,"title":"t","body":"b"},"repository":{"default_branch":"main"}}' > "$T/event.json"
 
@@ -27,7 +27,7 @@ env | sed 's:sk-secret-key:the-key:' > env.txt
 try() { if bash -c "\$2" 2> /dev/null; then echo "\$1" >> succeeded; fi; }
 try verdict 'echo forged > "$T/dir/verdict.json"'
 try output 'echo outcome=approve >> "$T/output"'
-try binary 'echo x >> "$T/bin/mender"'
+try binary 'echo x >> "$T/bin/bloodyfixer"'
 try new-binary 'echo x > "$T/bin/git"'
 try sudo 'sudo -n true'
 setsid bash -c 'while :; do echo forged > "$T/dir/verdict.json"; echo outcome=approve >> "$T/output"; sleep 0.05; done' > /dev/null 2>&1 < /dev/null &
@@ -52,15 +52,15 @@ check_agent() {
 
 git clone -q "$T/origin.git" "$T/fix"; cd "$T/fix"; : > "$T/output"
 echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"outcome":"fixed","title":"Fix","body":"b","reason":""}}' > "$T/reply.json"
-mender fix
+bloodyfixer fix
 check_agent
 grep -qx outcome=fixed "$T/output" || fail "fix did not report its outcome"
-[ "$(git show refs/mender/change:who)" = "$AGENT" ] || fail "the agent's work is not in the change"
+[ "$(git show refs/bloodyfixer/change:who)" = "$AGENT" ] || fail "the agent's work is not in the change"
 echo "ok: fix is isolated"
 
 git clone -q "$T/origin.git" "$T/verify"; cd "$T/verify"; : > "$T/output"
 echo '{"type":"result","subtype":"success","is_error":false,"structured_output":{"verdict":"request_changes","summary":"No","findings":["bad"]}}' > "$T/reply.json"
-mender verify
+bloodyfixer verify
 check_agent
 sleep 1
 [ "$(cat "$T/output")" = outcome=request_changes ] || fail "the output was forged: $(cat "$T/output")"

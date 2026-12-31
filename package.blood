@@ -1,5 +1,5 @@
 Package {
-    name: "mender"
+    name: "bloodyfixer"
     version: "0.1.0"
-    entry: "mender.main"
+    entry: "bloodyfixer.main"
 }

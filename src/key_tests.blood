@@ -1,4 +1,4 @@
-namespace mender
+namespace bloodyfixer
 
 test "key: either Claude credential is caught before it leaves the job" {
     for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
