@@ -1,0 +1,26 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+env:
+  BLOOD_VERSION: 0.0.28
+  BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Blood (pinned)
+        run: |
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/blood.tgz"
+          echo "$BLOOD_SHA256  $RUNNER_TEMP/blood.tgz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$RUNNER_TEMP/blood.tgz" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test

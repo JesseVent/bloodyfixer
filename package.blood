@@ -1,0 +1,5 @@
+Package {
+    name: "mender"
+    version: "0.1.0"
+    entry: "mender.main"
+}
