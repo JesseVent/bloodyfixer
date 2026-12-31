@@ -3,18 +3,20 @@ namespace bloodyfixer
 
 pub const CHANGE_REF: str = "refs/bloodyfixer/change"
 
-/// Runs `git` with the repository's hooks off and returns its output. Programs are found only in
-/// system folders: an agent can write to some of the others on a runner's `PATH`.
-pub fn git(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command("/usr/bin/env")
-    cmd.args = ["PATH=/usr/bin:/bin", "/usr/bin/git", "-c", "core.hooksPath=/dev/null"]
+/// Runs `git` with the repository's hooks off and returns its output. After an isolated
+/// agent, programs are found only in system folders: it can write to some others on `PATH`.
+pub fn git(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let isolated = !(std.sys.Env.var("BLOODYFIXER_AGENT_USER") ?? "").is_empty()
+    let cmd = std.sys.command(if isolated { "/usr/bin/env" } else { "git" })
+    if isolated { cmd.args = ["PATH=/usr/bin:/bin", "/usr/bin/git"] }
+    for a in ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] { cmd.args.push(a.clone()) }
     for a in args { cmd.args.push(a.clone()) }
     std.sys.Process.run(cmd)?.stdout.clone()
 }
 
 /// Turns everything in the working tree into one commit on `base`, whatever the agent did with
 /// branches and commits. Returns `.None` when nothing changed.
-pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = git(["add", "-A"])?
     drop_placeholders(base)?
     let tree = git(["write-tree"])?.trim()
@@ -30,7 +32,7 @@ pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Pro
 /// Unstages new, empty files at the top of the repository: Claude Code's sandbox leaves them there
 /// (`.gitmodules`, `.npmrc`, `.env` and others).
 /// shortcut: a fix that needs such a file, like `.nojekyll`, loses it; match names if that matters.
-priv fn drop_placeholders(base: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn drop_placeholders(base: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let empty = git(["hash-object", "-t", "blob", "/dev/null"])?.trim()
     let fields = nul_fields(git(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", base.clone()])?)
     for i in 0..fields.len() / 2 {
@@ -41,12 +43,12 @@ priv fn drop_placeholders(base: str) needs { std.sys.Process } fails { std.sys.I
     }
 }
 
-pub fn export_change(base: str, bundle: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn export_change(base: str, bundle: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = git(["bundle", "create", bundle.clone(), "^$base", CHANGE_REF])?
 }
 
 /// Imports a bundle and returns its commit. Fails unless it is exactly one commit on `base`.
-pub fn import_change(base: str, bundle: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
+pub fn import_change(base: str, bundle: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
     let _ = git(["-c", "fetch.fsckObjects=true", "fetch", "--no-tags", bundle.clone(), "+$CHANGE_REF:$CHANGE_REF"])?
     let line = git(["rev-list", "--parents", "-n", "1", CHANGE_REF])?.trim()
     let shas = line.split(" ")
@@ -54,16 +56,16 @@ pub fn import_change(base: str, bundle: str) -> str needs { std.sys.Process } fa
     shas[0].clone()
 }
 
-pub fn patch_of(base: str, head: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn patch_of(base: str, head: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     diff(["-U0"], base, head)?
 }
 
 /// Runs the safety gate on the change from `base` to `head`.
-pub fn gate(base: str, head: str, own_repo: str) -> Report needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
+pub fn gate(base: str, head: str, own_repo: str) -> Report needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, BadDiff } {
     inspect(diff(["--raw", "-z"], base, head)?, diff(["--numstat", "-z"], base, head)?, patch_of(base, head)?, own_repo)?
 }
 
-priv fn diff(flags: Vec<str>, base: str, head: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn diff(flags: Vec<str>, base: str, head: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let args: Vec<str> = ["diff", "--no-renames", "--no-abbrev", "--no-color", "--no-ext-diff", "--no-textconv"]
     for f in flags { args.push(f.clone()) }
     args.push(base.clone())

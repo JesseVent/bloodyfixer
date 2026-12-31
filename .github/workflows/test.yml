@@ -28,6 +28,8 @@ jobs:
       - run: tests/e2e.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/agent_call.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/leftovers.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/local.sh "$RUNNER_TEMP/bloodyfixer"
+      - run: tests/interrupt.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/isolation.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/hostile.sh "$RUNNER_TEMP/bloodyfixer"
       - run: tests/agent_env.sh "$RUNNER_TEMP/bloodyfixer"

@@ -71,7 +71,7 @@ priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
     set_output("outcome", verdict.verdict)?
 }
 
-priv fn publish() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
+priv fn publish() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { BadDiff, MissingEnv, Stopped, std.sys.IoError, std.sys.Nonzero, std.Malformed, std.json.Bad } {
     let event = read_event()?
     let dir = env("BLOODYFIXER_DIR")?
     let base = env("GITHUB_SHA")?
@@ -85,16 +85,22 @@ priv fn publish() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Bad
     let gated = gate(base, head, repo)?
     if gated.blocked.len() > 0 { fail Stopped { problem: "The safety check refused the change." } }
 
-    let body = "${quiet(reply.body)}\n\nFixes #${event.issue.number}\n\n---\nWritten by Bloodyfixer and checked by a second agent. [Run](${run_url()?})\n\n> ${quiet(verdict.summary).replace("\n", "\n> ")}\n"
+    // A local run names its own branch, and has no run page to link to.
+    let local_branch = std.sys.Env.var_non_empty("BLOODYFIXER_BRANCH")
+    let run = if local_branch.is_some() { "" } else { " [Run](${run_url()?})" }
+    let body = "${quiet(reply.body)}\n\nFixes #${event.issue.number}\n\n---\nWritten by Bloodyfixer and checked by a second agent.$run\n\n> ${quiet(verdict.summary).replace("\n", "\n> ")}\n"
     for w in gated.warnings { body.push("\n**$w**\n") }
     let file = std.path.join(dir, "body.md")
     std.sys.write_text(file, body)?
 
-    let branch = "bloodyfixer/issue-${event.issue.number}-${env("GITHUB_RUN_ID")?}-${env("GITHUB_RUN_ATTEMPT")?}"
-    let _ = gh(["auth", "setup-git"])?
+    let branch = if local_branch is Option.Some { value } { value.clone() } else {
+        let _ = gh(["auth", "setup-git"])?
+        "bloodyfixer/issue-${event.issue.number}-${env("GITHUB_RUN_ID")?}-${env("GITHUB_RUN_ATTEMPT")?}"
+    }
     let _ = git(["push", "origin", "$head:refs/heads/$branch"])?
     try {
-        let _ = gh(["pr", "create", "--draft", "--repo", repo, "--base", event.repository.default_branch.clone(), "--head", branch, "--title", quiet(reply.title), "--body-file", file])?
+        let url = gh(["pr", "create", "--draft", "--repo", repo, "--base", event.repository.default_branch.clone(), "--head", branch, "--title", quiet(reply.title), "--body-file", file])?
+        std.sys.Stdio.eprintln("Opened a draft pull request: ${url.trim()}")
     } catch {
         std.sys.Nonzero { output } => {
             if output.stderr.contains("not permitted to create or approve pull requests") {
@@ -136,8 +142,9 @@ priv fn stop(log: str, problem: str) -> u8 needs { std.sys.Fs, std.sys.Env, std.
     1
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     let args = std.os.args()
+    if args.len() > 0 && args[0] == "local" { return local(args.slice(1, args.len())) }
     let command = if args.len() == 1 { args[0].clone() } else { "" }
     try {
         match command {
@@ -145,7 +152,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.St
             "verify" => { verify()?; 0 },
             "publish" => { publish()?; 0 },
             "report" => report()?,
-            _ => stop("usage: bloodyfixer fix|verify|publish|report", ""),
+            _ => stop("usage: bloodyfixer local ISSUE_LINK. In a workflow: bloodyfixer fix|verify|publish|report", ""),
         }
     } catch {
         AgentError.TimedOut => stop("the agent ran out of time", "The agent ran out of time."),

@@ -6,7 +6,7 @@ on:
   workflow_call:
     inputs:
       model:
-        description: Claude model for both agents
+        description: Model for both agents. One with a slash in its name runs through OpenRouter.
         type: string
         default: opus
       max_budget_usd:
@@ -22,6 +22,8 @@ on:
         description: Set this or claude_code_oauth_token
       claude_code_oauth_token:
         description: From `claude setup-token`, to use a Claude subscription
+      openrouter_api_key:
+        description: For a model that runs through OpenRouter
 
 permissions: {}
 
@@ -30,7 +32,7 @@ concurrency:
 
 env:
   BLOODYFIXER_REPO: JesseVent/bloodyfixer
-  BLOODYFIXER_VERSION: v0.1.5
+  BLOODYFIXER_VERSION: v0.2.0
   BLOODYFIXER_SHA256: 13c2f7b23e8c5b7f22bc37c2daefad2a2d900cd6c34115c5c03a9ad1733fafa8
   CLAUDE_VERSION: 2.1.358
 
@@ -102,6 +104,7 @@ jobs:
         env: &agent_env
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          OPENROUTER_API_KEY: ${{ secrets.openrouter_api_key }}
           BLOODYFIXER_MODEL: ${{ inputs.model }}
           BLOODYFIXER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
       - uses: actions/upload-artifact@v7
@@ -170,6 +173,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.anthropic_api_key }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.claude_code_oauth_token }}
+          OPENROUTER_API_KEY: ${{ secrets.openrouter_api_key }}
           BLOODYFIXER_MODEL: ${{ inputs.model }}
           BLOODYFIXER_MAX_BUDGET_USD: ${{ inputs.max_budget_usd }}
           BLOODYFIXER_PREVIOUS: ${{ runner.temp }}/previous

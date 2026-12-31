@@ -19,7 +19,7 @@ pub struct VerifyReply {
 pub enum AgentError {
     TimedOut,
     OverBudget,
-    /// The answer or the change contains a Claude credential.
+    /// The answer or the change contains a credential.
     LeakedKey,
     Failed { detail: str },
 }
@@ -99,14 +99,16 @@ priv fn refuse_error(subtype: str, is_error: bool, result: Option<str>) fails { 
 /// With `BLOODYFIXER_AGENT_USER` set, as the workflow does, the agent and everything it starts run as
 /// that user. It owns only the working tree, so repository code can't forge a verdict, a job
 /// output or this program.
-pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
+pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { AgentError, MissingEnv, std.sys.IoError, std.sys.Nonzero } {
+    let model = std.sys.Env.var("BLOODYFIXER_MODEL") ?? "opus"
+    let extra = claude_env(model)?
     let file = std.path.join(dir, "prompt.md")
     std.sys.write_text(file, prompt)?
     // Files are written for their owner only, and the agent may be another user.
     let _ = tool("/bin/chmod", ["644", file.clone()])?
     let claude: Vec<str> = [
         "claude", "-p",
-        "--model", std.sys.Env.var("BLOODYFIXER_MODEL") ?? "opus",
+        "--model", model,
         "--max-budget-usd", std.sys.Env.var("BLOODYFIXER_MAX_BUDGET_USD") ?? "3",
         "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep",
         "--settings", SANDBOX.clone(),
@@ -115,10 +117,12 @@ pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, 
     ]
     let user = std.sys.Env.var("BLOODYFIXER_AGENT_USER") ?? ""
     let out = if user.is_empty() {
-        std.sys.Stdio.eprintln("bloodyfixer: BLOODYFIXER_AGENT_USER is not set, so the agent is not isolated")
-        run_direct(claude, prompt)?
+        if (std.sys.Env.var("GITHUB_ACTIONS") ?? "") == "true" {
+            std.sys.Stdio.eprintln("bloodyfixer: BLOODYFIXER_AGENT_USER is not set, so the agent is not isolated")
+        }
+        run_direct(claude, prompt, extra, dir)?
     } else {
-        run_as(user, claude, prompt, dir)?
+        run_as(user, claude, prompt, extra, dir)?
     }
     if !(out.status is std.sys.Exit.Code { code: 0 }) {
         // Repository code can write to the agent's output and kill it, so this is no answer.
@@ -130,16 +134,70 @@ pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, 
     out.stdout.clone()
 }
 
-priv fn run_direct(claude: Vec<str>, prompt: str) -> std.sys.Output needs { std.sys.Process } fails { AgentError, std.sys.IoError } {
+priv fn run_direct(claude: Vec<str>, prompt: str, extra: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
+    // Outside a repository there is nothing to protect.
+    let in_repository = std.sys.Fs.exists(".git")?
+    if in_repository { lend_git(dir)? }
     let cmd = std.sys.command(claude[0])
     cmd.args = claude.slice(1, claude.len())
+    cmd.env = Option.Some(env_with(extra))
     std.sys.timeout(mut cmd, AGENT_TIMEOUT_S * 1000000000)
-    try { run_with_input(cmd, prompt)? } catch {
+    let out = try { run_with_input(cmd, prompt)? } catch {
         std.sys.IoError { kind, path } => {
             if kind == std.sys.IoKind.TimedOut { fail AgentError.TimedOut }
             fail std.sys.IoError { kind, path }
         },
     }
+    if in_repository { take_git_back(dir)? }
+    out
+}
+
+/// Gives the agent a copy of `.git` in the current directory and keeps the real one in `dir`.
+/// Git runs programs named in its configuration, so the agent's copy must never be used again.
+priv fn lend_git(dir: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let kept = std.path.join(dir, "kept.git")
+    let _ = tool("/bin/mv", [".git", kept.clone()])?
+    let _ = tool("/bin/cp", ["-a", kept, ".git"])?
+}
+
+/// Drops the agent's `.git`, and any it made in subfolders, and puts the real one back.
+priv fn take_git_back(dir: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = tool("/usr/bin/find", [".", "-name", ".git", "-prune", "-exec", "/bin/rm", "-rf", "{}", "+"])?
+    let _ = tool("/bin/mv", [std.path.join(dir, "kept.git"), ".git"])?
+}
+
+/// Claude Code's connection for a model: one with a `/` in its name, such as
+/// `deepseek/deepseek-v4.1-flash-1214`, goes to OpenRouter, and any other to Anthropic.
+pub fn claude_env(model: str) -> Vec<str> needs { std.sys.Env } fails { MissingEnv } {
+    if !model.contains("/") { return [] }
+    [
+        "ANTHROPIC_BASE_URL=https://openrouter.ai/api",
+        "ANTHROPIC_AUTH_TOKEN=${env("OPENROUTER_API_KEY")?}",
+        // Set but empty: either of these would be used instead of the token.
+        "ANTHROPIC_API_KEY=",
+        "CLAUDE_CODE_OAUTH_TOKEN=",
+        // Claude Code also makes small calls of its own, which would ask for a Claude model.
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL=$model",
+        "CLAUDE_CODE_SUBAGENT_MODEL=$model",
+    ]
+}
+
+/// This process's environment with `extra` (`NAME=value`) in place of what it had. The OpenRouter
+/// key is left out: Claude Code gets it under another name.
+priv fn env_with(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if name != "OPENROUTER_API_KEY" && !sets(extra, name) { all.push("$name=$value") }
+    }
+    for e in extra { all.push(e.clone()) }
+    all
+}
+
+priv fn sets(entries: Vec<str>, name: str) -> bool {
+    for e in entries {
+        if e.starts_with("$name=") { return true }
+    }
+    false
 }
 
 priv fn run_with_input(cmd: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
@@ -163,25 +221,25 @@ priv fn sudo(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails {
 }
 
 /// Runs a system tool that must succeed.
-priv fn tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn tool(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let cmd = std.sys.command(program)
     cmd.args = args.clone()
     std.sys.Process.run(cmd)?.stdout.clone()
 }
 
-priv fn run_as(user: str, claude: Vec<str>, prompt: str, dir: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
+priv fn run_as(user: str, claude: Vec<str>, prompt: str, extra: Vec<str>, dir: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { AgentError, std.sys.IoError, std.sys.Nonzero } {
     let me = tool("/usr/bin/id", ["-u"])?.trim()
-    // The agent works on a copy of `.git`. Git runs programs named in its configuration, so the
-    // copy is thrown away and never used by this user.
-    let kept = std.path.join(dir, "kept.git")
-    let _ = tool("/usr/bin/mv", ["-T", ".git", kept.clone()])?
-    let _ = tool("/usr/bin/cp", ["-a", "-T", kept.clone(), ".git"])?
+    lend_git(dir)?
     let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", user.clone(), "."])?
 
     let args: Vec<str> = ["-n", "-H", "-u", user.clone()]
-    for name in CREDENTIALS {
+    let env = env_with(extra)
+    for entry in env {
+        let name = entry.split("=")[0].clone()
         // An empty one is left out: Claude Code could take it for the one to use.
-        if !(std.sys.Env.var(name) ?? "").is_empty() { args.push("--preserve-env=$name") }
+        if (is_credential(name) || sets(extra, name)) && entry.len() > name.len() + 1 {
+            args.push("--preserve-env=$name")
+        }
     }
     // `timeout` runs inside: this process may not signal another user's.
     for a in [
@@ -192,12 +250,12 @@ priv fn run_as(user: str, claude: Vec<str>, prompt: str, dir: str) -> std.sys.Ou
     for a in claude { args.push(a.clone()) }
     let cmd = std.sys.command("/usr/bin/sudo")
     cmd.args = args
+    cmd.env = Option.Some(env)
     let out = run_with_input(cmd, prompt)?
 
     end_processes(user)?
     let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", me, "."])?
-    let _ = tool("/usr/bin/find", [".", "-name", ".git", "-prune", "-exec", "/usr/bin/rm", "-rf", "{}", "+"])?
-    let _ = tool("/usr/bin/mv", ["-T", kept, ".git"])?
+    take_git_back(dir)?
     if out.status is std.sys.Exit.Code { code } {
         if code == 124 || code == 137 { fail AgentError.TimedOut }
     }
@@ -219,10 +277,17 @@ priv fn end_processes(user: str) needs { std.sys.Process } fails { AgentError, s
     fail AgentError.Failed { detail: "the agent's processes could not be stopped" }
 }
 
-/// What Claude Code can sign in with. The workflow sets one and leaves the other empty.
-priv const CREDENTIALS: [str; 2] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+/// What Claude Code can sign in with. The workflow sets one and leaves the others empty.
+priv const CREDENTIALS: [str; 4] = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "OPENROUTER_API_KEY"]
 
-/// Fails if `text`, which is about to leave this job, contains a Claude credential.
+priv fn is_credential(name: str) -> bool {
+    for c in CREDENTIALS {
+        if c == name { return true }
+    }
+    false
+}
+
+/// Fails if `text`, which is about to leave this job, contains a credential.
 pub fn refuse_key(text: str) needs { std.sys.Env } fails { AgentError } {
     for name in CREDENTIALS {
         let key = std.sys.Env.var(name) ?? ""
