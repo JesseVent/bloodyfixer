@@ -34,7 +34,7 @@ jobs:
       # As the workflow's own "Install the sandbox" step does.
       - name: Install the sandbox
         run: |
-          sudo apt-get install -y -qq bubblewrap || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap; }
+          sudo apt-get install -y -qq bubblewrap socat || { sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap socat; }
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
           sudo apparmor_parser --replace /etc/apparmor.d/bwrap
       - run: tests/check.sh "$RUNNER_TEMP/bloodyfixer"
@@ -43,6 +43,10 @@ jobs:
       - run: grep -q -- '--check COMMANDS' "$RUNNER_TEMP/bloodyfixer"
       - run: tests/setup_step.sh
       - run: tests/after_setup.sh
+      - run: tests/setup_leftovers.sh
+        if: always()
+      - run: tests/planted_settings.sh "$RUNNER_TEMP/bloodyfixer"
+        if: always()
       - run: tests/sudo_paths.sh
       - run: tests/path_order.sh
       - run: tests/interrupt.sh "$RUNNER_TEMP/bloodyfixer"
