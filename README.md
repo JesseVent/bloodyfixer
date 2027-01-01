@@ -164,9 +164,10 @@ blood build -o /tmp/bloodyfixer && tests/e2e.sh /tmp/bloodyfixer
 
 To release:
 
-1. Push a tag such as `v0.2.1`. The release job builds the binary and prints its SHA-256.
-2. Put the version and hash in `.github/workflows/bloodyfixer.yml`, and merge that to `main`.
-3. Move the `v0` tag to that commit. Users follow `v0`, because the workflow at `v0.2.1` itself was written before its binary existed and holds the previous hash.
+1. Set the version in `package.blood` in a pull request of its own, and merge it. A squash merge copies `[skip ci]` from a branch's test commits into its message, and then GitHub starts no release for a tag on that commit.
+2. Push a tag such as `v0.2.1` on that commit. The release job builds the binary and prints its SHA-256.
+3. Put the version and hash in `.github/workflows/bloodyfixer.yml`, and merge that to `main`.
+4. Move the `v0` tag to that commit. Users follow `v0`, because the workflow at `v0.2.1` itself was written before its binary existed and holds the previous hash.
 
 ## License
 
