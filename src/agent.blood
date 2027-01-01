@@ -135,6 +135,9 @@ pub fn run_agent(prompt: str, schema: str, dir: str) -> str needs { std.sys.Fs, 
         "--max-budget-usd", std.sys.Env.var("BLOODYFIXER_MAX_BUDGET_USD") ?? "3",
         "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep",
         "--settings", SANDBOX.clone(),
+        // Not the project's settings, hooks and MCP servers: they run outside the sandbox, and a
+        // setup may have put them there. This also hides CLAUDE.md, so the prompts ask for it.
+        "--setting-sources", "user", "--strict-mcp-config",
         "--output-format", "json",
         "--json-schema", schema.clone(),
     ]
@@ -255,6 +258,10 @@ priv fn run_as(user: str, claude: Vec<str>, prompt: str, extra: Vec<str>, dir: s
     lend_git(dir)?
     let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", user.clone(), "."])?
 
+    // New and empty, because a setup could write to the usual one. In the home folder itself, where
+    // commands in the sandbox can't write.
+    let config = tool("/usr/bin/sudo", ["-n", "-H", "-u", user.clone(), "/bin/sh", "-c", "exec /usr/bin/mktemp -d \"$$HOME/claude-settings.XXXXXXXX\""])?.trim()
+
     let args: Vec<str> = ["-n", "-H", "-u", user.clone()]
     let env = env_with(extra)
     for entry in env {
@@ -267,7 +274,7 @@ priv fn run_as(user: str, claude: Vec<str>, prompt: str, extra: Vec<str>, dir: s
     // `timeout` runs inside: this process may not signal another user's.
     for a in [
         "--",
-        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1",
+        "/usr/bin/env", "PATH=${std.sys.Env.var("PATH") ?? ""}", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1", "CLAUDE_CONFIG_DIR=$config",
         "/usr/bin/timeout", "--kill-after=10", "$AGENT_TIMEOUT_S",
     ] { args.push(a.clone()) }
     for a in claude { args.push(a.clone()) }
@@ -277,6 +284,7 @@ priv fn run_as(user: str, claude: Vec<str>, prompt: str, extra: Vec<str>, dir: s
     let out = run_with_input(cmd, prompt)?
 
     end_processes(user)?
+    let _ = tool("/usr/bin/sudo", ["-n", "-u", user.clone(), "/bin/rm", "-rf", "--", config])?
     let _ = tool("/usr/bin/sudo", ["-n", "/usr/bin/chown", "-R", "-h", me, "."])?
     take_git_back(dir)?
     if out.status is std.sys.Exit.Code { code } {
