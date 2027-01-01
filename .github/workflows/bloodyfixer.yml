@@ -115,6 +115,8 @@ jobs:
           # These would start the setup's programs again after they were ended: only root may use them.
           echo root | sudo tee /etc/cron.allow /etc/at.allow > /dev/null
           sudo systemctl mask "user@$(id -u bloodyfixer-agent).service"
+          # With its spare user IDs, a process could hide from the list that the clean-up checks.
+          sudo sed -i '/^bloodyfixer-agent:/d' /etc/subuid /etc/subgid
           sudo -H -u bloodyfixer-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
           # The setup can write to some folders on PATH, so what follows comes from the system's.
           # Full paths for root: its own search starts in /usr/local/bin, which the setup can write to.
