@@ -112,11 +112,25 @@ jobs:
           # copy that is thrown away, and nothing it started may outlive it.
           cp -a .git "$RUNNER_TEMP/kept.git"
           sudo chown -R -h bloodyfixer-agent .
+          # These would start the setup's programs again after they were ended: only root may use them.
+          echo root | sudo tee /etc/cron.allow /etc/at.allow > /dev/null
+          sudo systemctl mask "user@$(id -u bloodyfixer-agent).service"
+          # With its spare user IDs, a process could hide from the list that the clean-up checks.
+          sudo sed -i '/^bloodyfixer-agent:/d' /etc/subuid /etc/subgid
           sudo -H -u bloodyfixer-agent env PATH="$PATH" bash -eo pipefail -c "$SETUP"
           # The setup can write to some folders on PATH, so what follows comes from the system's.
           # Full paths for root: its own search starts in /usr/local/bin, which the setup can write to.
           export PATH=/usr/bin:/bin
-          sudo /usr/bin/pkill -KILL -u bloodyfixer-agent || true
+          # The next steps hold the key, so this fails if anything survives. `kill -1` reaches every
+          # process of the user at once; a list of them would miss one that keeps starting others.
+          left=yes
+          for _ in {1..20}; do
+            sudo /usr/sbin/runuser -u bloodyfixer-agent -- /usr/bin/kill -KILL -- -1 || true
+            code=0; pgrep -u bloodyfixer-agent > /dev/null || code=$?
+            if [ "$code" = 1 ]; then left=no; break; fi
+            sleep 0.1
+          done
+          if [ "$left" = yes ]; then echo "::error::The setup's processes could not be stopped"; exit 1; fi
           sudo /usr/bin/chown -R -h "$(id -u)" .
           rm -rf .git
           mv "$RUNNER_TEMP/kept.git" .git
