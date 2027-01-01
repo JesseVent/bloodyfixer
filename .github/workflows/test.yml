@@ -43,6 +43,8 @@ jobs:
       - run: grep -q -- '--check COMMANDS' "$RUNNER_TEMP/bloodyfixer"
       - run: tests/setup_step.sh
       - run: tests/after_setup.sh
+      - run: tests/setup_other_ids.sh
+        if: always()
       - run: tests/setup_leftovers.sh
         if: always()
       - run: tests/planted_settings.sh "$RUNNER_TEMP/bloodyfixer"
