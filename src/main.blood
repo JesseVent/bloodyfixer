@@ -38,6 +38,7 @@ priv fn fix() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } 
     let dir = env("BLOODYFIXER_DIR")?
     let base = env("GITHUB_SHA")?
     let feedback = ""
+    set_setup_aside()?
     if std.sys.Env.var("BLOODYFIXER_PREVIOUS") is Option.Some { value } {
         let head = import_change(base, std.path.join(value, "change.bundle"))?
         let _ = git(["checkout", "--quiet", "--detach", head.clone()])?
@@ -67,6 +68,7 @@ priv fn verify() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio
     let base = env("GITHUB_SHA")?
     let reply = std.json.decode<FixReply>(read_json_text(dir, "result.json")?)?
     let head = import_change(base, std.path.join(dir, "change.bundle"))?
+    set_setup_aside()?
 
     // The gate runs before the change is checked out, so a change to agent instructions or
     // hooks never reaches the verifier.

@@ -21,6 +21,30 @@ pub fn git(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails {
     std.sys.Process.run(cmd)?.stdout.clone()
 }
 
+/// Keeps what the project's setup did out of the change. Files it made stay, but git ignores them
+/// from here on; files of the repository that it changed go back to what they were. Without this
+/// they end up in the fix, and the reviewer's checkout stops because its own setup made them too.
+/// shortcut: a fix that needs to add one of those files loses it; compare contents if that matters.
+pub fn set_setup_aside() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed } {
+    if !std.sys.Fs.exists(".git")? { return }
+    let _ = git(["reset", "--hard", "--quiet"])?
+    let made = nul_fields(git(["ls-files", "--others", "--exclude-standard", "--directory", "-z"])?)
+    if made.is_empty() { return }
+    let file = git(["rev-parse", "--git-path", "info/exclude"])?.trim()
+    let lines = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
+    for path in made { lines.push("\n/${as_pattern(path)}") }
+    lines.push("\n")
+    std.sys.Fs.make_dir_all(git(["rev-parse", "--git-path", "info"])?.trim())?
+    std.sys.write_text(file, lines)?
+}
+
+/// `path` as a line of `.gitignore` that matches only itself.
+priv fn as_pattern(path: str) -> str {
+    let text = path.replace("\\", "\\\\")
+    for special in ["*", "?", "[", " "] { text = text.replace(special, "\\$special") }
+    text
+}
+
 /// Turns everything in the working tree into one commit on `base`, whatever the agent did with
 /// branches and commits. Returns `.None` when nothing changed.
 pub fn commit_change(base: str, message: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
